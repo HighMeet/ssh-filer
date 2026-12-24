@@ -1,0 +1,7 @@
+# 编译产物
+/filebridge
+/filebridge.new
+
+# 本地调试产物
+.screenshots/
+*.log
