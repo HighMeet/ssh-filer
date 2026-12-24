@@ -1618,3 +1618,221 @@ tr.diff-only.selected td, tr.diff-changed.selected td { background: var(--row-se
 }
 
 .lang-btn { margin-left: auto; font-weight: 700; letter-spacing: .3px; }
+
+/* 标识悬停动效：双向飞环旋转 + 剑光划过 */
+.brand-dot .xb-ring { transform-box: view-box; transform-origin: 64px 64px; }
+.brand:hover .xb-ring-a, .brand:focus-visible .xb-ring-a { animation: xb-ring-cw .85s linear infinite; }
+.brand:hover .xb-ring-b, .brand:focus-visible .xb-ring-b { animation: xb-ring-ccw .85s linear infinite; }
+.brand-dot .xb-slash-glow, .brand-dot .xb-slash-core { opacity: 0; stroke-dasharray: 0 100; }
+.brand:hover .xb-slash-glow, .brand:focus-visible .xb-slash-glow { animation: xb-slash 1.45s ease-out .18s infinite; filter: drop-shadow(0 0 3px rgba(125, 211, 252, .9)); }
+.brand:hover .xb-slash-core, .brand:focus-visible .xb-slash-core { animation: xb-slash 1.45s ease-out .18s infinite; filter: drop-shadow(0 0 2px #fff); }
+.brand:hover .brand-dot, .brand:focus-visible .brand-dot { transform: translateY(-1px) scale(1.04); filter: drop-shadow(0 6px 14px rgba(34, 211, 238, 0.48)); }
+@keyframes xb-ring-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes xb-ring-ccw { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+@keyframes xb-slash {
+  0% { stroke-dasharray: 0 100; stroke-dashoffset: 0; opacity: 0; }
+  8% { opacity: 1; }
+  26% { stroke-dasharray: 100 100; stroke-dashoffset: 0; opacity: 1; }
+  42% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+  100% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand:hover .xb-ring-a, .brand:hover .xb-ring-b,
+  .brand:hover .xb-slash-glow, .brand:hover .xb-slash-core { animation: none; }
+}
+
+/* 侠客拔剑：蓄势 -> 出剑 -> 划出剑光 */
+.brand-dot .xb-hero { transform-box: view-box; transform-origin: 64px 92px; }
+.brand:hover .xb-hero, .brand:focus-visible .xb-hero { animation: xb-hero 1.45s ease-out .18s infinite; }
+.brand-dot .xb-sword { transform-box: view-box; transform-origin: 64px 76px; opacity: 0; }
+.brand:hover .xb-sword, .brand:focus-visible .xb-sword { animation: xb-sword 1.45s ease-out .18s infinite; }
+.brand-dot .xb-sword-blade { transform-box: view-box; transform-origin: 64px 70px; }
+.brand:hover .xb-sword-blade, .brand:focus-visible .xb-sword-blade { animation: xb-sword-blade 1.45s ease-out .18s infinite; }
+.brand:hover .xb-slash-glow, .brand:focus-visible .xb-slash-glow { animation: xb-slash 1.45s ease-out .18s infinite; }
+.brand:hover .xb-slash-core, .brand:focus-visible .xb-slash-core { animation: xb-slash 1.45s ease-out .18s infinite; }
+@keyframes xb-hero {
+  0%, 10% { transform: translate(0, 0) rotate(0deg); }
+  18% { transform: translate(-1px, 1px) rotate(1.5deg); }
+  30% { transform: translate(2px, -2px) rotate(-3deg); }
+  42%, 100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes xb-sword {
+  0%, 7% { transform: rotate(42deg); opacity: 0; }
+  13% { transform: rotate(45deg); opacity: 1; }
+  18% { transform: rotate(52deg); opacity: 1; }
+  34% { transform: rotate(-135deg); opacity: 1; }
+  42% { transform: rotate(-140deg); opacity: 0; }
+  100% { transform: rotate(-140deg); opacity: 0; }
+}
+@keyframes xb-sword-blade {
+  0%, 12% { transform: scaleY(.12); }
+  19%, 100% { transform: scaleY(1); }
+}
+@keyframes xb-slash {
+  0%, 27% { stroke-dasharray: 0 100; stroke-dashoffset: 0; opacity: 0; }
+  29% { opacity: 1; }
+  41% { stroke-dasharray: 100 100; stroke-dashoffset: 0; opacity: 1; }
+  51% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+  100% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand:hover .xb-hero, .brand:hover .xb-sword, .brand:hover .xb-sword-blade { animation: none; }
+}
+
+/* 侠客动作分解：蓄势下蹲 -> 起身拔剑 -> 前冲挥斩，斗笠/面罩/手臂随动 */
+.brand-dot .xb-hat { transform-box: view-box; transform-origin: 64px 42px; }
+.brand-dot .xb-face { transform-box: view-box; transform-origin: 64px 54px; }
+.brand-dot .xb-arm { transform-box: view-box; transform-origin: 82px 82px; }
+.brand:hover .xb-hat, .brand:focus-visible .xb-hat { animation: xb-hat 1.45s ease-out .18s infinite; }
+.brand:hover .xb-face, .brand:focus-visible .xb-face { animation: xb-face 1.45s ease-out .18s infinite; }
+.brand:hover .xb-arm, .brand:focus-visible .xb-arm { animation: xb-arm 1.45s ease-out .18s infinite; }
+@keyframes xb-hat {
+  0%, 8% { transform: translate(0, 0) rotate(0deg); }
+  12% { transform: translate(1px, 2px) rotate(4deg); }
+  18% { transform: translate(-1px, -2px) rotate(-5deg); }
+  30% { transform: translate(-3px, -4px) rotate(-12deg); }
+  43%, 100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes xb-face {
+  0%, 8% { transform: translate(0, 0) rotate(0deg); }
+  12% { transform: translate(1px, 2px) rotate(2deg); }
+  18% { transform: translate(-1px, -1px) rotate(-3deg); }
+  30% { transform: translate(-2px, 0) rotate(-6deg); }
+  43%, 100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes xb-arm {
+  0%, 8% { transform: rotate(12deg); }
+  14% { transform: rotate(42deg); }
+  20% { transform: rotate(26deg); }
+  31% { transform: rotate(-72deg); }
+  44%, 100% { transform: rotate(0deg); }
+}
+@keyframes xb-hero {
+  0%, 4% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  11% { transform: translate(2px, 2px) rotate(3deg) scale(.97, .95); }
+  17% { transform: translate(-1px, -1px) rotate(-3deg) scale(1.03, .97); }
+  30% { transform: translate(-5px, -3px) rotate(-8deg) scale(1.07, .94); }
+  42% { transform: translate(-2px, 0) rotate(-3deg) scale(1.01, .99); }
+  52%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+}
+@keyframes xb-sword {
+  0%, 6% { transform: translate(-20px, 16px) rotate(62deg) scale(.9); opacity: 0; }
+  10% { transform: translate(-18px, 14px) rotate(58deg) scale(.95); opacity: 1; }
+  16% { transform: translate(-10px, 8px) rotate(50deg) scale(1); opacity: 1; }
+  21% { transform: translate(-4px, 3px) rotate(52deg) scale(1); opacity: 1; }
+  30% { transform: translate(0, 0) rotate(-100deg) scale(1); opacity: 1; }
+  35% { transform: translate(0, 0) rotate(-136deg) scale(1); opacity: 1; }
+  42% { transform: translate(0, 0) rotate(-140deg) scale(1); opacity: 0; }
+  100% { transform: translate(0, 0) rotate(-140deg) scale(1); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand:hover .xb-hat, .brand:hover .xb-face, .brand:hover .xb-arm { animation: none; }
+}
+
+/* 剑光划过时的屏幕震动 */
+body:has(.brand:hover) > .topbar,
+body:has(.brand:hover) > .transfer-actions,
+body:has(.brand:hover) > .panes,
+body:has(.brand:hover) > #progressPanel {
+  animation: xb-screen-shake 1.45s linear .18s infinite;
+  will-change: transform;
+}
+@keyframes xb-screen-shake {
+  0%, 30%, 50%, 100% { transform: translate3d(0, 0, 0); }
+  32% { transform: translate3d(-3px, 2px, 0); }
+  35% { transform: translate3d(3px, -2px, 0); }
+  38% { transform: translate3d(-2px, 1.5px, 0); }
+  41% { transform: translate3d(1.5px, -1px, 0); }
+  44% { transform: translate3d(-1px, .5px, 0); }
+  47% { transform: translate3d(.5px, 0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body:has(.brand:hover) > .topbar,
+  body:has(.brand:hover) > .transfer-actions,
+  body:has(.brand:hover) > .panes,
+  body:has(.brand:hover) > #progressPanel { animation: none; }
+}
+
+/* 侠客拔剑斩与剑光震动统一时间轴 */
+:root { --xb-cycle: 1.45s; --xb-delay: .18s; }
+.brand:hover .xb-hero, .brand:focus-visible .xb-hero { animation: xb-hero var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-hat, .brand:focus-visible .xb-hat { animation: xb-hat var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-face, .brand:focus-visible .xb-face { animation: xb-face var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-arm, .brand:focus-visible .xb-arm { animation: xb-arm var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-sword, .brand:focus-visible .xb-sword { animation: xb-sword var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-sword-blade, .brand:focus-visible .xb-sword-blade { animation: xb-sword-blade var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+.brand:hover .xb-slash-glow, .brand:focus-visible .xb-slash-glow,
+.brand:hover .xb-slash-core, .brand:focus-visible .xb-slash-core { animation: xb-slash var(--xb-cycle) ease-out var(--xb-delay) infinite; }
+body:has(.brand:hover) > .topbar,
+body:has(.brand:hover) > .transfer-actions,
+body:has(.brand:hover) > .panes,
+body:has(.brand:hover) > #progressPanel { animation: xb-screen-shake var(--xb-cycle) linear var(--xb-delay) infinite; }
+@keyframes xb-hero {
+  0%, 5% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  12% { transform: translate(2px, 2px) rotate(3deg) scale(.97, .95); }
+  18% { transform: translate(-1px, -1px) rotate(-3deg) scale(1.03, .97); }
+  31% { transform: translate(-5px, -3px) rotate(-8deg) scale(1.07, .94); }
+  36% { transform: translate(-6px, -4px) rotate(-9deg) scale(1.08, .93); }
+  45% { transform: translate(-2px, 0) rotate(-3deg) scale(1.01, .99); }
+  54%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+}
+@keyframes xb-hat {
+  0%, 8% { transform: translate(0, 0) rotate(0deg); }
+  12% { transform: translate(1px, 2px) rotate(4deg); }
+  18% { transform: translate(-1px, -2px) rotate(-5deg); }
+  31% { transform: translate(-3px, -4px) rotate(-12deg); }
+  36% { transform: translate(-4px, -5px) rotate(-16deg); }
+  46%, 56%, 100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes xb-face {
+  0%, 8% { transform: translate(0, 0) rotate(0deg); }
+  12% { transform: translate(1px, 2px) rotate(2deg); }
+  18% { transform: translate(-1px, -1px) rotate(-3deg); }
+  31% { transform: translate(-2px, 0) rotate(-6deg); }
+  36% { transform: translate(-2px, 1px) rotate(-7deg); }
+  46%, 56%, 100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes xb-arm {
+  0%, 8% { transform: rotate(12deg); }
+  14% { transform: rotate(42deg); }
+  21% { transform: rotate(26deg); }
+  32% { transform: rotate(-72deg); }
+  36% { transform: rotate(-82deg); }
+  47%, 56%, 100% { transform: rotate(0deg); }
+}
+@keyframes xb-sword {
+  0%, 6% { transform: translate(-20px, 16px) rotate(62deg) scale(.9); opacity: 0; }
+  10% { transform: translate(-18px, 14px) rotate(58deg) scale(.95); opacity: 1; }
+  16% { transform: translate(-10px, 8px) rotate(50deg) scale(1); opacity: 1; }
+  22% { transform: translate(-4px, 3px) rotate(52deg) scale(1); opacity: 1; }
+  31% { transform: translate(0, 0) rotate(-105deg) scale(1); opacity: 1; }
+  36% { transform: translate(0, 0) rotate(-136deg) scale(1); opacity: 1; }
+  43% { transform: translate(0, 0) rotate(-140deg) scale(1); opacity: 0; }
+  100% { transform: translate(0, 0) rotate(-140deg) scale(1); opacity: 0; }
+}
+@keyframes xb-sword-blade {
+  0%, 11% { transform: scaleY(.12); }
+  19%, 100% { transform: scaleY(1); }
+}
+@keyframes xb-slash {
+  0%, 30% { stroke-dasharray: 0 100; stroke-dashoffset: 0; opacity: 0; }
+  32% { opacity: 1; }
+  42% { stroke-dasharray: 100 100; stroke-dashoffset: 0; opacity: 1; }
+  48% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+  53%, 100% { stroke-dasharray: 100 100; stroke-dashoffset: -100; opacity: 0; }
+}
+@keyframes xb-screen-shake {
+  0%, 34%, 54%, 100% { transform: translate3d(0, 0, 0); }
+  36% { transform: translate3d(-3px, 2px, 0); }
+  39% { transform: translate3d(3px, -2px, 0); }
+  42% { transform: translate3d(-2px, 1.5px, 0); }
+  45% { transform: translate3d(1.5px, -1px, 0); }
+  48% { transform: translate3d(-1px, .5px, 0); }
+  51% { transform: translate3d(.5px, 0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand:hover .xb-hero, .brand:hover .xb-hat, .brand:hover .xb-face, .brand:hover .xb-arm,
+  .brand:hover .xb-sword, .brand:hover .xb-sword-blade, .brand:hover .xb-slash-glow, .brand:hover .xb-slash-core,
+  body:has(.brand:hover) > .topbar, body:has(.brand:hover) > .transfer-actions,
+  body:has(.brand:hover) > .panes, body:has(.brand:hover) > #progressPanel { animation: none; }
+}

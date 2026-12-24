@@ -115,6 +115,7 @@ type connectReq struct {
 	Password         string `json:"password"`
 	PrivateKey       string `json:"privateKey"`
 	Passphrase       string `json:"passphrase"`
+	ViaSid           string `json:"viaSid"`           // 可选：通过已连接的 SSH 会话（跳板）建立连接
 	TrustFingerprint string `json:"trustFingerprint"` // 用户确认信任的主机指纹（SHA256:...）
 }
 
@@ -189,10 +190,32 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		Timeout: 10 * time.Second,
 	}
 	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
-	sshClient, err := ssh.Dial("tcp", addr, cfg)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "SSH 连接失败："+err.Error())
-		return
+	var sshClient *ssh.Client
+	if jumpID := strings.TrimSpace(req.ViaSid); jumpID != "" {
+		jump, jerr := getSession(jumpID)
+		if jerr != nil {
+			writeErr(w, http.StatusBadRequest, "跳板机不可用："+jerr.Error())
+			return
+		}
+		conn, derr := jump.sshClient.Dial("tcp", addr)
+		if derr != nil {
+			writeErr(w, http.StatusBadRequest, "经跳板建立连接失败："+derr.Error())
+			return
+		}
+		cc, chans, reqs, herr := ssh.NewClientConn(conn, addr, cfg)
+		if herr != nil {
+			_ = conn.Close()
+			writeErr(w, http.StatusBadRequest, "SSH 连接失败："+herr.Error())
+			return
+		}
+		sshClient = ssh.NewClient(cc, chans, reqs)
+	} else {
+		var err error
+		sshClient, err = ssh.Dial("tcp", addr, cfg)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "SSH 连接失败："+err.Error())
+			return
+		}
 	}
 	// 校验主机指纹：首次连接需用户确认并记住；已记录但变化则告警并要求确认替换
 	challenge, khErr := verifyHostKey(req.Host, req.Port, capturedHostKey, req.TrustFingerprint)
@@ -587,6 +610,7 @@ func main() {
 	mux.HandleFunc("/api/ai/plan-transfer", handleAIPlanTransfer)
 	mux.HandleFunc("/api/ai/search", handleAISearch)
 	mux.HandleFunc("/api/ai/workflow-plan", handleAIWorkflowPlan)
+	mux.HandleFunc("/api/canvas/ai-plan", handleCanvasAIPlan)
 	mux.HandleFunc("/api/diff", handleDiff)
 	mux.HandleFunc("/api/clipboard", handleClipboard)
 	mux.HandleFunc("/api/mv", handleMove)

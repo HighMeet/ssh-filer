@@ -4021,7 +4021,7 @@
     if (key !== state.dash.lastFaviconKey) {
       state.dash.lastFaviconKey = key;
       if (g.favicon) {
-        if (key === 'idle') g.favicon.href = '/icon.svg?v=20261224-xiaoke8';
+        if (key === 'idle') g.favicon.href = '/icon.svg?v=20261224-xiaoke14';
         else g.favicon.href = faviconDataUrl(active, pct, qn);
       }
     }
@@ -7061,6 +7061,25 @@ function initOps() {
       const one = window.FBGetSideState(side);
       if (one) out.push(one);
     }
+    return out;
+  };
+
+  // 传输画布：返回当前双栏所有已连接会话，供画布机器卡片复用
+  window.FBCanvasSessions = function () {
+    const out = [], seen = new Set();
+    ['A', 'B'].forEach(function (side) {
+      (state.sessions[side] || []).forEach(function (s) {
+        if (!s || !s.connected || !s.sid || seen.has(s.sid)) return;
+        seen.add(s.sid);
+        const info = s.info || {};
+        const user = info.user || '', host = info.host || '', port = info.port || 22;
+        out.push({
+          sid: s.sid, user: user, host: host, port: port,
+          home: s.home || '/', path: s.path || s.home || '/',
+          label: user + '@' + host + ':' + port, side: side,
+        });
+      });
+    });
     return out;
   };
 

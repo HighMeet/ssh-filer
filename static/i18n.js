@@ -662,7 +662,9 @@
   "打开压缩包": "Open Archive",
   "查看/编辑": "View/Edit",
   "下载到本机": "Download to local machine",
-  "将文件下载到本机": "Download file to local machine"
+  "将文件下载到本机": "Download file to local machine",
+  "传输画布": "Transfer Canvas",
+  "多机传输画布：机器卡片与路径分发": "Multi-host transfer canvas: machine cards and route distribution"
 };
   var HAS_CN = /[\u3400-\u9fff]/;
   var ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'data-tip'];
