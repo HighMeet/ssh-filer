@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#4f46e5">
   <title>SSH 文件侠客</title>
+  <script>try{if(localStorage.getItem("filebridge.zen")==="1")document.documentElement.classList.add("zen");}catch(e){}</script>
   <link rel="manifest" href="/manifest.webmanifest">
   <link id="favicon" rel="icon" href="/icon.svg?v=20261224-xiaoke14" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css?v=20261224-xiaoke14">
   <link rel="stylesheet" href="/desk.css?v=20261224-flow">
   <link rel="stylesheet" href="/intel.css?v=20261224-viewertools4">
   <link rel="stylesheet" href="/ops.css">
-  <link rel="stylesheet" href="/rd.css?v=20261224-rdmulti">
+  <link rel="stylesheet" href="/rd.css?v=20261224-rdssh1">
   <link rel="stylesheet" href="/canvas.css?v=20261224-canvas6">
+  <link rel="stylesheet" href="/zen.css?v=20261224-zen1">
 </head>
 <body>
   <header class="topbar">
@@ -89,6 +91,7 @@
       <button id="btnTasks" class="btn" title="任务队列、定时同步、传输历史和审计"><svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l4 2"/></svg>任务历史 <span id="taskBadge" class="badge hidden">0</span></button>
       <button id="btnCanvas" class="btn" title="多机传输画布：机器卡片与路径分发"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="6" height="5" rx="1.5"/><rect x="16" y="15" width="6" height="5" rx="1.5"/><path d="M8 6.5h4a2 2 0 0 1 2 2v7a2 2 0 0 0 2 2"/></svg>传输画布</button>
       <button id="btnAi" class="btn"><svg viewBox="0 0 24 24"><path d="M10 3q1 9 9 10-8 1-9 9-1-8-8-9 7-1 8-10ZM19 2v6m-3-3h6"/></svg>AI 助手</button>
+      <button id="btnZen" class="btn zen-toggle" aria-pressed="false" title="禅模式：只保留双栏文件与传输（Alt+Z）">禅模式</button>
     </nav>
   </header>
   <section class="transfer-actions" aria-label="传输选项">
@@ -842,9 +845,9 @@
 
   <link rel="stylesheet" href="/ai-format.css">
   <script src="/ai-format.js"></script>
-  <script src="/rd.js?v=20261224-rdwinjpeg"></script>
+  <script src="/rd.js?v=20261224-rdssh1"></script>
   <script src="/i18n.js?v=20261224-canvas1"></script>
-  <script src="/app.js?v=20261224-canvas1"></script>
+  <script src="/app.js?v=20261224-zen1"></script>
   <script src="/canvas.js?v=20261224-canvas6"></script>
 </body>
 </html>

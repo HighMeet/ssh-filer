@@ -2,6 +2,11 @@
   'use strict';
   var STORAGE_KEY = 'fb.lang';
   var EN = {
+  "禅模式": "Zen",
+  "退出禅模式（Alt+Z）": "Exit Zen (Alt+Z)",
+  "禅模式：只保留双栏文件与传输（Alt+Z）": "Zen mode: dual-pane files & transfer only (Alt+Z)",
+  "进入禅模式": "Enter Zen mode",
+  "退出禅模式": "Exit Zen mode",
   "AI 传输": "AI Transfer",
   "AI 助手": "AI Assistant",
   "AI 对比目录": "AI Compare",
@@ -684,6 +689,8 @@
     '已取消': 'Cancelled', '失败': 'Failed', '已完成': 'Completed', '部分失败': 'Partially failed'
   };
   var RULES = [
+    [/^已进入禅模式，按 Alt\+Z 或点右上角“禅”退出$/, function () { return 'Zen mode on — press Alt+Z to exit'; }],
+    [/^已退出禅模式$/, function () { return 'Zen mode off'; }],
     [/^\[排队 (\d+)\] SSH 文件侠客$/, function (m) { return '[Queued ' + m[1] + '] SSH File Ranger'; }],
     [/^\[(\d+)%\]\s*(.+?)((?: \+\d+)?)\s*·\s*SSH 文件侠客$/, function (m) {
       var st = m[2].split(' ').map(function (w) { return HEAD_CN[w] || w; }).join(' ');

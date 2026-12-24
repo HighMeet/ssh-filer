@@ -6661,8 +6661,50 @@ function initOps() {
     });
   }
 
+  // ---------- 禅模式：只保留双栏文件、路径与传输 ----------
+  function initZenMode() {
+    const btn = document.getElementById('btnZen');
+    const KEY = 'filebridge.zen';
+    let on = document.documentElement.classList.contains('zen');
+    function syncBtn() {
+      if (!btn) return;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = on ? '退出禅模式（Alt+Z）' : '禅模式：只保留双栏文件与传输（Alt+Z）';
+      btn.setAttribute('aria-label', on ? '退出禅模式' : '进入禅模式');
+    }
+    function applyZen(next, announce) {
+      on = !!next;
+      document.documentElement.classList.toggle('zen', on);
+      try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+      syncBtn();
+      if (on) {
+        document.querySelectorAll('.drop[open]').forEach(function (menu) { menu.open = false; });
+        ['dashModal', 'clipModal', 'aiModal', 'aiResultModal', 'termModal', 'scheduleModal'].forEach(function (id) {
+          const el = document.getElementById(id);
+          if (el) el.classList.add('hidden');
+        });
+        if (g && g.taskDrawer) g.taskDrawer.classList.add('hidden');
+        document.querySelectorAll('dialog.flow-dialog[open]').forEach(function (d) {
+          try { d.close(); } catch (e) { /* ignore */ }
+        });
+        if (typeof hideContextMenu === 'function') hideContextMenu();
+      }
+      if (announce) toast(on ? '已进入禅模式，按 Alt+Z 或点右上角“禅”退出' : '已退出禅模式');
+    }
+    syncBtn();
+    if (btn) btn.addEventListener('click', function () { applyZen(!on, true); });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyZ' || (ev.key && ev.key.toLowerCase() === 'z'))) {
+        ev.preventDefault();
+        applyZen(!on, true);
+      }
+    });
+  }
+
   function init() {
     grabGlobal();
+    initZenMode();
     initTabContainers();
     initSide('A');
     initSide('B');

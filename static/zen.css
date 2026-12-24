@@ -1,0 +1,111 @@
+/* ---------- 禅模式：只保留双栏文件、路径与传输 ---------- */
+.zen-toggle {
+  border-radius: 999px !important;
+  padding-inline: 12px !important;
+  letter-spacing: .5px;
+}
+.zen-toggle.on,
+html.zen .zen-toggle {
+  color: #0f766e !important;
+  background: #ecfdf5 !important;
+  box-shadow: inset 0 0 0 1px #99f6e4;
+}
+[data-desk="dark"] .zen-toggle.on,
+[data-desk="dark"] html.zen .zen-toggle {
+  color: #99f6e4 !important;
+  background: rgba(20, 184, 166, .14) !important;
+  box-shadow: inset 0 0 0 1px rgba(94, 234, 212, .32);
+}
+
+html.zen body {
+  background-color: var(--bg);
+  background-image: radial-gradient(900px 420px at 50% -8%, rgba(59, 130, 246, .08), transparent 70%);
+}
+
+html.zen .topbar {
+  padding: 7px 16px;
+  gap: 8px;
+  border-bottom-color: rgba(226, 232, 240, .7);
+}
+html.zen .brand { gap: 0; }
+html.zen .brand-name { display: none; }
+html.zen .brand-dot { width: 28px; height: 28px; border-radius: 8px; }
+html.zen .tool-nav { margin-left: auto; }
+html.zen .tool-nav .btn:not(#btnZen),
+html.zen #btnLang { display: none !important; }
+
+/* 禅模式下关闭顶栏剑光震动，保持安静 */
+html.zen body:has(.brand:hover) > .topbar,
+html.zen body:has(.brand:hover) > .transfer-actions,
+html.zen body:has(.brand:hover) > .panes,
+html.zen body:has(.brand:hover) > #progressPanel { animation: none !important; }
+html.zen .brand:hover .brand-dot { transform: none; }
+
+html.zen .transfer-actions { display: none !important; }
+html.zen .transfer-arrows { padding: 2px; gap: 8px; align-self: center; }
+html.zen .transfer-arrows .ai-shortcut { display: none !important; }
+
+html.zen .panes { padding: 12px 14px 14px; gap: 12px; }
+html.zen .pane {
+  border-radius: 14px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, .045);
+}
+html.zen .pane-head {
+  min-height: 36px;
+  padding: 4px 14px;
+  border-bottom-color: rgba(226, 232, 240, .65);
+}
+html.zen .tabbar { display: none !important; }
+html.zen .pathbar {
+  padding: 8px 10px;
+  gap: 6px;
+  background: transparent;
+  border-bottom-color: rgba(226, 232, 240, .6);
+}
+html.zen .pathbar .bookmarks { display: none !important; }
+html.zen .directory-line {
+  padding: 4px 10px 4px 0;
+  background: transparent;
+  border-bottom-color: rgba(226, 232, 240, .6);
+}
+html.zen .directory-line .directory-ai { display: none !important; }
+
+/* 列表去掉大小/时间列，只留名称与操作，空间更安静 */
+html.zen .file-table th:nth-child(3),
+html.zen .file-table td:nth-child(3),
+html.zen .file-table th:nth-child(4),
+html.zen .file-table td:nth-child(4) { display: none; }
+html.zen .file-table td { padding-block: 10px; }
+
+html.zen .pane-foot {
+  padding: 8px 12px;
+  background: transparent;
+  border-top-color: rgba(226, 232, 240, .65);
+}
+html.zen .foot-left { display: none; }
+html.zen .foot-info { margin-right: auto; color: var(--muted); }
+html.zen .foot-actions { margin-left: auto; }
+html.zen .foot-actions [data-role="cmdBtn"],
+html.zen .foot-actions [data-role="rdBtn"],
+html.zen .foot-actions [data-role="touchBtn"],
+html.zen .foot-actions .file-tools,
+html.zen .foot-actions .ai-shortcut,
+html.zen .foot-actions [data-role="basketAdd"] { display: none !important; }
+
+/* 连接表单精简：只留必要输入 */
+html.zen .connect-form { width: min(100%, 420px); padding: 10px; gap: 16px; }
+html.zen .connect-form .connect-heading { font-size: 16px; }
+html.zen .connect-form .connect-heading svg { width: 32px; height: 32px; padding: 6px; border-radius: 9px; }
+html.zen .connect-form .fav-row,
+html.zen .connect-form .remember-field { display: none !important; }
+
+/* 查看器内只保留格式化工具，隐藏 AI / 巡检入口 */
+html.zen #viewerModal [data-role="viewerAi"] { display: none !important; }
+html.zen .viewer-menu-bar .viewer-menu-label { display: none !important; }
+html.zen .viewer-menu-bar .viewer-tool-menu:not(:first-child) { display: none !important; }
+
+@media (max-width: 860px) {
+  html.zen .topbar { padding: 7px 12px; }
+  html.zen .panes { padding: 8px; gap: 8px; }
+  html.zen .pane { border-radius: 10px; }
+}
