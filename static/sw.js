@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v23-i18n';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-xiaoke8', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-xiaoke8', '/app.js?v=20261224-xiaoke8', '/rd.css?v=20261224-rddrag', '/rd.js?v=20261224-rddrag', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke8'];
+const CACHE_NAME = 'filebridge-shell-v24-rdmulti';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-xiaoke8', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-xiaoke8', '/app.js?v=20261224-rdmulti', '/rd.css?v=20261224-rdmulti', '/rd.js?v=20261224-rdmulti', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke8'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -47,7 +47,7 @@ self.addEventListener('fetch', function (event) {
       return caches.match(req).then(function (cached) {
         if (cached) return cached;
         if (url.pathname === '/app.js' || url.pathname === '/style.css') {
-          return caches.match(url.pathname.indexOf('app.js') !== -1 ? '/app.js?v=20261224-xiaoke8' : '/style.css?v=20261224-xiaoke8');
+          return caches.match(url.pathname.indexOf('app.js') !== -1 ? '/app.js?v=20261224-rdmulti' : '/style.css?v=20261224-xiaoke8');
         }
         return cached;
       });
