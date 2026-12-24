@@ -23,15 +23,19 @@ import (
 var rdAutoApproveFlag bool
 
 type rdEnvInfo struct {
-	Display     string
-	XAUTHORITY  string
-	SessionType string
-	AgentPath   string
-	HasFFmpeg   bool
-	HasXdotool  bool
-	HasZenity   bool
-	HasXmessage bool
-	Arch        string
+	Display       string
+	XAUTHORITY    string
+	SessionType   string
+	AgentPath     string
+	AgentSFTPPath string
+	HasFFmpeg     bool
+	HasXdotool    bool
+	HasZenity     bool
+	HasXmessage   bool
+	Arch          string
+	Windows       bool
+	Home          string
+	WinShell      string
 }
 
 // ---------- 远端环境探测与 Agent 部署 ----------
@@ -85,7 +89,42 @@ printf 'XMESSAGE=%s\n' "$(command -v xmessage || true)"
 printf 'ARCH=%s\n' "$(uname -m)"
 `
 
+func rdDetectWindowsEnv(sess *Session) (rdEnvInfo, bool, error) {
+	out, _, code, err := rdRunSSH(sess, "cmd /c ver", 6*time.Second)
+	if err != nil || code != 0 || !strings.Contains(strings.ToLower(out), "microsoft windows") {
+		return rdEnvInfo{}, false, nil
+	}
+	home := ""
+	if o, _, c, e := rdRunSSH(sess, "cmd /c echo %USERPROFILE%", 6*time.Second); e == nil && c == 0 {
+		home = strings.TrimSpace(strings.TrimRight(o, "\r\n"))
+	}
+	if home == "" || strings.Contains(home, "%USERPROFILE%") {
+		home = sess.Home
+	}
+	home = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(home), "\\", "/"), "/")
+	if home == "" {
+		home = "C:/Users"
+	}
+	shell := "cmd"
+	if reg, _, rc, re := rdRunSSH(sess, `reg query "HKLM\SOFTWARE\OpenSSH" /v DefaultShell`, 5*time.Second); re == nil && rc == 0 {
+		low := strings.ToLower(reg)
+		if strings.Contains(low, "powershell") || strings.Contains(low, "pwsh") {
+			shell = "powershell"
+		}
+	}
+	return rdEnvInfo{
+		Display:  "Windows 桌面",
+		Arch:     "windows/amd64",
+		Windows:  true,
+		Home:     home,
+		WinShell: shell,
+	}, true, nil
+}
+
 func rdDetectEnv(sess *Session) (rdEnvInfo, error) {
+	if env, ok, werr := rdDetectWindowsEnv(sess); ok {
+		return env, werr
+	}
 	var env rdEnvInfo
 	out, stderr, code, err := rdRunSSH(sess, rdDetectScript, 8*time.Second)
 	if err != nil {
@@ -163,7 +202,64 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func rdEnsureWindowsAgent(sess *Session, env *rdEnvInfo) error {
+	data, hash, err := rdWindowsAgentBytes()
+	if err != nil {
+		return err
+	}
+	base := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(env.Home), "\\", "/"), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(sess.Home), "\\", "/"), "/")
+	}
+	if base == "" {
+		return errors.New("未获取到 Windows 被控端用户目录")
+	}
+	execPath := base + "/.cache/filebridge/agent-win-" + hash + ".exe"
+	env.AgentPath = execPath
+	candidates := []string{execPath}
+	if !strings.HasPrefix(base, "/") {
+		candidates = append(candidates, "/"+execPath)
+	}
+	var lastErr error
+	for _, p := range candidates {
+		if st, serr := sess.sftpClient.Stat(p); serr == nil && st.Size() == int64(len(data)) {
+			env.AgentSFTPPath = p
+			return nil
+		}
+		dir := path.Dir(p)
+		if merr := sess.sftpClient.MkdirAll(dir); merr != nil {
+			lastErr = fmt.Errorf("创建远端目录失败：%w", merr)
+			continue
+		}
+		f, ferr := sess.sftpClient.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		if ferr != nil {
+			lastErr = fmt.Errorf("创建远端文件失败：%w", ferr)
+			continue
+		}
+		if _, werr := f.Write(data); werr != nil {
+			_ = f.Close()
+			_ = sess.sftpClient.Remove(p)
+			lastErr = fmt.Errorf("上传 Windows 被控端失败：%w", werr)
+			continue
+		}
+		if cerr := f.Close(); cerr != nil {
+			_ = sess.sftpClient.Remove(p)
+			lastErr = fmt.Errorf("关闭远端文件失败：%w", cerr)
+			continue
+		}
+		env.AgentSFTPPath = p
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("上传 Windows 被控端失败")
+	}
+	return lastErr
+}
+
 func rdEnsureAgent(sess *Session, env *rdEnvInfo) error {
+	if env.Windows {
+		return rdEnsureWindowsAgent(sess, env)
+	}
 	data, hash, err := rdLocalAgentBytes()
 	if err != nil {
 		return fmt.Errorf("读取本地 Agent 程序失败：%w", err)
@@ -206,6 +302,18 @@ func rdEnsureAgent(sess *Session, env *rdEnvInfo) error {
 }
 
 func rdAgentCommand(env rdEnvInfo) string {
+	if env.Windows {
+		exe := strings.ReplaceAll(env.AgentPath, "/", "\\")
+		args := " -agent"
+		if rdAutoApproveFlag {
+			args += " -auto-approve"
+		}
+		if env.WinShell == "powershell" {
+			return "& \"" + exe + "\"" + args
+		}
+		// cmd 下使用标准双引号包裹：cmd /c ""C:\\path\\agent.exe" -agent"
+		return "\"\"" + exe + "\"" + args + "\""
+	}
 	var b strings.Builder
 	b.WriteString("export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH\n")
 	b.WriteString("export DISPLAY=" + shQuote(env.Display) + "\n")

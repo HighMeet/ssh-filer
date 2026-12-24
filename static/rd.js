@@ -164,6 +164,9 @@
       ws: null,
       decoder: null,
       lastConfig: null,
+      jpegMode: false,
+      jpegBusy: false,
+      jpegPending: null,
       videoW: 0,
       videoH: 0,
       expectedW: 0,
@@ -522,8 +525,46 @@
       send({ type: 'quality', preset: refs.quality.value || state.preset });
     }
 
+    function applyAgentPreset(preset) {
+      if (!preset || !PRESET_LABELS[preset]) return;
+      if (!state.pendingQuality) {
+        state.preset = preset;
+        refs.quality.value = preset;
+        persistState();
+      } else if (preset === state.pendingQuality) {
+        // 刷新恢复的画质档位已生效
+        state.preset = preset;
+        refs.quality.value = preset;
+        state.pendingQuality = '';
+        persistState();
+      }
+    }
+
     function configureDecoder(msg) {
-      if (!msg || !msg.codec || !msg.description) return;
+      if (!msg || !msg.codec) return;
+      if (msg.encoder) state.encoder = msg.encoder;
+      if (msg.codec === 'jpeg' || msg.codec === 'image/jpeg') {
+        state.jpegMode = true;
+        state.jpegBusy = false;
+        state.jpegPending = null;
+        state.lastConfig = { codec: 'jpeg', width: msg.width, height: msg.height, preset: msg.preset };
+        if (msg.width && msg.height) {
+          state.videoW = msg.width;
+          state.videoH = msg.height;
+          state.expectedW = msg.width;
+          state.expectedH = msg.height;
+          if (refs.canvas.width !== msg.width) refs.canvas.width = msg.width;
+          if (refs.canvas.height !== msg.height) refs.canvas.height = msg.height;
+          fitCanvas();
+        }
+        applyAgentPreset(msg.preset);
+        closeDecoder();
+        return;
+      }
+      if (!msg.description) return;
+      state.jpegMode = false;
+      state.jpegBusy = false;
+      state.jpegPending = null;
       state.lastConfig = {
         codec: msg.codec,
         description: msg.description,
@@ -531,24 +572,11 @@
         height: msg.height,
         preset: msg.preset,
       };
-      if (msg.encoder) state.encoder = msg.encoder;
       if (msg.width && msg.height) {
         state.expectedW = msg.width;
         state.expectedH = msg.height;
       }
-      if (msg.preset && PRESET_LABELS[msg.preset]) {
-        if (!state.pendingQuality) {
-          state.preset = msg.preset;
-          refs.quality.value = msg.preset;
-          persistState();
-        } else if (msg.preset === state.pendingQuality) {
-          // 刷新恢复的画质档位已生效
-          state.preset = msg.preset;
-          refs.quality.value = msg.preset;
-          state.pendingQuality = '';
-          persistState();
-        }
-      }
+      applyAgentPreset(msg.preset);
       if (state.rtc && state.rtc.active) {
         // P2P 直连下由浏览器原生 WebRTC 解码，无需再创建 WebCodecs 解码器
         syncRTCVideoSize();
@@ -613,10 +641,62 @@
       }
     }
 
+    // JPEG 模式（Windows 被控端）：异步解码并直接绘制到画布，处理中只保留最新一帧
+    function drawJpegBytes(bytes) {
+      if (!cx || state.destroyed) return;
+      if (state.jpegBusy) {
+        state.jpegPending = bytes;
+        return;
+      }
+      state.jpegBusy = true;
+      var blob;
+      try {
+        blob = new Blob([bytes], { type: 'image/jpeg' });
+      } catch (err) {
+        state.jpegBusy = false;
+        return;
+      }
+      createImageBitmap(blob).then(function (bmp) {
+        if (state.destroyed || !state.jpegMode) {
+          if (bmp && bmp.close) bmp.close();
+          return;
+        }
+        var w = state.videoW || bmp.width;
+        var h = state.videoH || bmp.height;
+        if (w && h) {
+          if (refs.canvas.width !== w || refs.canvas.height !== h) {
+            refs.canvas.width = w;
+            refs.canvas.height = h;
+            fitCanvas();
+          }
+          cx.drawImage(bmp, 0, 0, w, h);
+          state.drawnFrames++;
+          if (!state.hasFrame) {
+            state.hasFrame = true;
+            hideMsg();
+          }
+        }
+        if (bmp && bmp.close) bmp.close();
+      }).catch(function () {
+        if (state.jpegMode && !state.destroyed) resync(true);
+      }).then(function () {
+        state.jpegBusy = false;
+        if (state.jpegPending && !state.destroyed) {
+          var next = state.jpegPending;
+          state.jpegPending = null;
+          drawJpegBytes(next);
+        }
+      });
+    }
+
     function handleBinary(ab) {
       if (state.rtc && state.rtc.active) return; // 已走 P2P 直连
       if (ab.byteLength < 9) return;
       state.rxBytesTotal += ab.byteLength;
+      if (state.jpegMode) {
+        drawJpegBytes(ab.slice(9));
+        return;
+      }
       var view = new DataView(ab);
       var flags = view.getUint8(0);
       var isKey = (flags & 1) === 1;
@@ -1421,7 +1501,7 @@
         ['接收码率', rxRow],
         ['编码端', state.agentStats ? state.agentStats.fps + ' fps / ' + state.agentStats.kbps + ' kbps' : '—'],
         ['丢帧/丢包', state.agentStats ? String(state.agentStats.dropped || 0) + ' / ' + String(state.agentStats.loss || 0) : '—'],
-        ['解码队列', p2p ? '原生 WebRTC' : (state.decoder ? String(state.decoder.decodeQueueSize) : '—')],
+        ['解码队列', p2p ? '原生 WebRTC' : (state.jpegMode ? 'JPEG 直绘' : (state.decoder ? String(state.decoder.decodeQueueSize) : '—'))],
         ['网络往返', p2p ? (state.rtcRtt ? state.rtcRtt + ' ms (P2P)' : '—') : (state.rtt ? Math.round(state.rtt) + ' ms (WS)' : '—')],
         ['远端显示', state.screen ? state.screen.display + ' · ' + state.screen.width + '×' + state.screen.height : '—'],
       ];
@@ -1501,6 +1581,9 @@
         state.ws = null;
       }
       closeDecoder();
+      state.jpegMode = false;
+      state.jpegBusy = false;
+      state.jpegPending = null;
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onWindowResize);
       document.removeEventListener('fullscreenchange', onFullscreenChange);

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v25-rdtidy';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-xiaoke8', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-xiaoke8', '/app.js?v=20261224-rdmulti', '/rd.css?v=20261224-rdmulti', '/rd.js?v=20261224-rdtidy', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke8'];
+const CACHE_NAME = 'filebridge-shell-v26-rdwinjpeg';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-xiaoke8', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-xiaoke8', '/app.js?v=20261224-rdmulti', '/rd.css?v=20261224-rdmulti', '/rd.js?v=20261224-rdwinjpeg', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke8'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
