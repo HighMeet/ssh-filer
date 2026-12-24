@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v5-viewmenu';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-ai-inline', '/desk.css?v=20261224-viewmenu', '/app.js?v=20261224-viewmenu', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'filebridge-shell-v6-rd';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-ai-inline', '/desk.css?v=20261224-viewmenu', '/app.js?v=20261224-viewmenu', '/rd.css?v=20261224-rd', '/rd.js?v=20261224-rd', '/ai-format.js', '/ai-format.css', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(

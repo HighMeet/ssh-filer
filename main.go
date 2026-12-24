@@ -527,7 +527,23 @@ func handleStatic() http.Handler {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "监听地址（默认仅本机访问；开放局域网可用 0.0.0.0:8080，建议同时设置访问密码）")
 	authPassword := flag.String("auth-password", os.Getenv("FILEBRIDGE_PASSWORD"), "页面访问密码（HTTP Basic Auth；留空则不启用，也可用环境变量 FILEBRIDGE_PASSWORD）")
+	agentMode := flag.Bool("agent", false, "以远程桌面被控端模式运行（由主程序通过 SSH 自动调用）")
+	agentDisplay := flag.String("display", "", "被控端 X11 显示（如 :0，留空自动探测）")
+	agentAutoApprove := flag.Bool("auto-approve", false, "被控端自动同意远程控制请求（仅自动化测试/受控环境使用）")
+	rdAutoApprove := flag.Bool("rd-auto-approve", false, "服务端启动被控端时自动同意控制请求（仅自动化测试/受控环境使用）")
 	flag.Parse()
+
+	if *agentMode {
+		if err := runRDAgent(rdAgentOptions{
+			Display:     *agentDisplay,
+			AutoApprove: *agentAutoApprove,
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, "远程桌面被控端错误："+err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+	rdAutoApproveFlag = *rdAutoApprove
 
 	mux := http.NewServeMux()
 	registerProtect(mux)
@@ -569,6 +585,8 @@ func main() {
 	mux.HandleFunc("/api/fs/scan", handleFSScan)
 	mux.HandleFunc("/api/audit", handleAudit)
 	mux.HandleFunc("/api/audit/export", handleAuditExport)
+	mux.HandleFunc("/api/rd/prepare", handleRDPrepare)
+	mux.HandleFunc("/api/rd/ws", handleRDWS)
 	mux.Handle("/", handleStatic())
 
 	initHistory()

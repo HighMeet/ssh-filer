@@ -870,6 +870,15 @@
     els.renameBtn.addEventListener('click', function () { renameSelected(side); });
     els.deleteBtn.addEventListener('click', function () { deleteSelected(side); });
     els.cmdBtn.addEventListener('click', function () { openTerminal(side); });
+    els.rdBtn.addEventListener('click', function () {
+      var rs = state[side];
+      if (!rs.connected) { toast('请先连接该机器'); return; }
+      if (window.FBRemoteDesktop) {
+        window.FBRemoteDesktop.open({ sid: rs.sid, side: side, info: rs.info });
+      } else {
+        toast('远程桌面组件尚未加载，请刷新页面后重试');
+      }
+    });
     els.touchBtn.addEventListener('click', function () { touchFile(side); });
     els.chmodBtn.addEventListener('click', function () { chmodSelected(side); });
     els.compressBtn.addEventListener('click', function () { compressSelected(side); });
