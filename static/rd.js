@@ -4,9 +4,31 @@
   // ---------- 远程桌面前端：WebSocket 信令 + WebCodecs H.264 解码 + 键鼠回传 ----------
   var PRESET_LABELS = { smooth: '流畅', balanced: '均衡', sharp: '清晰' };
   var WIN_SIZE_KEY = 'filebridge.rd.windowSize';
+  var RD_STATE_KEY = 'filebridge.rd.state';
   var WIN_MIN_W = 480;
   var WIN_MIN_H = 320;
   var current = null;
+
+  function readRDState() {
+    try {
+      var raw = sessionStorage.getItem(RD_STATE_KEY);
+      if (!raw) return null;
+      var v = JSON.parse(raw);
+      return (v && typeof v === 'object') ? v : null;
+    } catch (e) { return null; }
+  }
+  function writeRDState(obj) {
+    try { sessionStorage.setItem(RD_STATE_KEY, JSON.stringify(obj)); } catch (e) { /* 忽略 */ }
+  }
+  function clearRDState() {
+    try { sessionStorage.removeItem(RD_STATE_KEY); } catch (e) { /* 忽略 */ }
+  }
+  function rdInfoMatches(a, b) {
+    if (!a || !b) return false;
+    return String(a.host || '') === String(b.host || '') &&
+      Number(a.port || 22) === Number(b.port || 22) &&
+      String(a.user || '') === String(b.user || '');
+  }
 
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -34,7 +56,7 @@
     return data;
   }
 
-  function createSession(ctx) {
+  function createSession(ctx, restoreState) {
     var overlay = document.createElement('div');
     overlay.id = 'rdModal';
     overlay.className = 'modal-overlay rd-overlay';
@@ -131,6 +153,8 @@
       winSize: null,
       winOffX: 0,
       winOffY: 0,
+      pendingQuality: '',
+      pendingClipAuto: false,
       // 统计
       rxBytes: 0,
       drawnFrames: 0,
@@ -151,6 +175,41 @@
     };
 
     var cx = refs.canvas.getContext('2d', { alpha: false });
+
+    // 刷新恢复：应用上次的界面偏好（保持连接状态由外部恢复流程重建）
+    if (restoreState) {
+      if (restoreState.clipAuto) {
+        state.clipAuto = true;
+        refs.clipAuto.checked = true;
+        state.pendingClipAuto = true;
+      }
+      if (restoreState.statsVisible) refs.stats.classList.remove('hidden');
+      var savedQ = restoreState.quality || restoreState.preset || '';
+      if (PRESET_LABELS[savedQ]) {
+        state.preset = savedQ;
+        refs.quality.value = savedQ;
+        state.pendingQuality = savedQ;
+      }
+      if (restoreState.minimized) {
+        state.minimized = true;
+        overlay.classList.add('rd-minimized');
+        refs.minibar.classList.remove('hidden');
+      }
+    }
+
+    function persistState() {
+      if (state.destroyed) return;
+      writeRDState({
+        side: ctx.side,
+        info: ctx.info || null,
+        sid: ctx.sid || '',
+        preset: state.preset,
+        quality: refs.quality ? refs.quality.value : state.preset,
+        clipAuto: !!state.clipAuto,
+        statsVisible: !refs.stats.classList.contains('hidden'),
+        minimized: !!state.minimized,
+      });
+    }
 
     // ---------- 基础展示 ----------
     function setMsg(text, sticky) {
@@ -241,6 +300,7 @@
       overlay.classList.add('rd-minimized');
       refs.minibar.classList.remove('hidden');
       updateMiniBar();
+      persistState();
     }
 
     function restoreWindow() {
@@ -248,6 +308,7 @@
       state.minimized = false;
       overlay.classList.remove('rd-minimized');
       refs.minibar.classList.add('hidden');
+      persistState();
       fitCanvas();
       if (state.rtc && state.rtc.active) syncRTCVideoSize();
       try {
@@ -339,8 +400,17 @@
         state.expectedH = msg.height;
       }
       if (msg.preset && PRESET_LABELS[msg.preset]) {
-        state.preset = msg.preset;
-        refs.quality.value = msg.preset;
+        if (!state.pendingQuality) {
+          state.preset = msg.preset;
+          refs.quality.value = msg.preset;
+          persistState();
+        } else if (msg.preset === state.pendingQuality) {
+          // 刷新恢复的画质档位已生效
+          state.preset = msg.preset;
+          refs.quality.value = msg.preset;
+          state.pendingQuality = '';
+          persistState();
+        }
       }
       if (state.rtc && state.rtc.active) {
         // P2P 直连下由浏览器原生 WebRTC 解码，无需再创建 WebCodecs 解码器
@@ -727,6 +797,14 @@
       ws.onopen = function () {
         if (state.destroyed) return;
         setMsg('已连接远端，等待画面…');
+        // 刷新恢复：把上次的画质与自动剪贴板偏好下发给新的被控端实例
+        if (state.pendingQuality && state.pendingQuality !== 'balanced') {
+          send({ type: 'quality', preset: state.pendingQuality });
+        }
+        if (state.pendingClipAuto) {
+          send({ type: 'clipboard', action: 'auto', enabled: true });
+          state.pendingClipAuto = false;
+        }
         state.pingTimer = setInterval(function () {
           if (state.ws && state.ws.readyState === 1) send({ type: 'ping', t: performance.now() });
         }, 2000);
@@ -920,6 +998,7 @@
       state.clipAuto = refs.clipAuto.checked;
       send({ type: 'clipboard', action: 'auto', enabled: state.clipAuto });
       setClipStatus(state.clipAuto ? '自动同步已开启（获得控制后生效）' : '自动同步已关闭');
+      persistState();
     });
 
     refs.clipSend.addEventListener('click', async function () {
@@ -997,13 +1076,16 @@
     refs.quality.addEventListener('change', function () {
       var preset = refs.quality.value;
       state.preset = preset;
+      state.pendingQuality = '';
       send({ type: 'quality', preset: preset });
       showToast('正在切换画质：' + (PRESET_LABELS[preset] || preset));
+      persistState();
     });
 
     refs.statsBtn.addEventListener('click', function () {
       refs.stats.classList.toggle('hidden');
       renderStats();
+      persistState();
     });
 
     refs.minimize.addEventListener('click', function () { minimizeWindow(); });
@@ -1169,7 +1251,7 @@
       if (state.toastTimer) { clearTimeout(state.toastTimer); state.toastTimer = null; }
     }
 
-    function destroy() {
+    function destroy(clearSaved) {
       if (state.destroyed) return;
       state.destroyed = true;
       clearTimers();
@@ -1189,6 +1271,7 @@
       if (state.ro) { try { state.ro.disconnect(); } catch (e) { /* 忽略 */ } state.ro = null; }
       if (document.fullscreenElement === refs.shell) document.exitFullscreen().catch(function () {});
       overlay.remove();
+      if (clearSaved !== false) clearRDState();
       if (current === controller) current = null;
     }
 
@@ -1206,6 +1289,7 @@
         if (state.destroyed) return;
         paintControl('disconnected');
         setMsg('无法打开远程桌面：' + (err && err.message ? err.message : err), true);
+        if (ctx.restored) clearRDState();
       }
     }
 
@@ -1213,18 +1297,52 @@
     paintControl('readonly');
     updateTransportUI();
     updateMiniBar();
+    persistState();
     return controller;
+  }
+
+  // 页面刷新后自动恢复远程桌面：等待 app.js 恢复 SSH 会话，再用当前有效的 sid 重开
+  function tryRestoreRemoteDesktop(attempt) {
+    if (current) return;
+    var saved = readRDState();
+    if (!saved || !saved.side || !saved.info) {
+      clearRDState();
+      return;
+    }
+    if (typeof window.FBGetSideState !== 'function') {
+      if (attempt < 100) setTimeout(function () { tryRestoreRemoteDesktop(attempt + 1); }, 150);
+      else clearRDState();
+      return;
+    }
+    var st = window.FBGetSideState(saved.side);
+    if (st && st.sid && st.info && rdInfoMatches(st.info, saved.info)) {
+      current = createSession({ sid: st.sid, side: saved.side, info: st.info, restored: true }, saved);
+      current.start();
+      return;
+    }
+    if (st && st.sid && st.info && !rdInfoMatches(st.info, saved.info)) {
+      // 该侧已连接到其他主机，不恢复旧的远程桌面
+      clearRDState();
+      return;
+    }
+    if (attempt < 100) {
+      setTimeout(function () { tryRestoreRemoteDesktop(attempt + 1); }, 150);
+    } else {
+      clearRDState();
+    }
   }
 
   window.FBRemoteDesktop = {
     open: function (ctx) {
-      if (current) current.destroy();
+      if (current) current.destroy(false);
       if (!ctx || !ctx.sid) return;
-      current = createSession(ctx);
+      current = createSession(ctx, null);
       current.start();
     },
     close: function () {
       if (current) current.destroy();
     },
   };
+
+  try { tryRestoreRemoteDesktop(0); } catch (e) { /* 忽略 */ }
 })();

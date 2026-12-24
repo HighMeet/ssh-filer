@@ -970,7 +970,9 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		_ = udpConn.Close()
-		a.writeError("启动 ffmpeg 失败：" + err.Error())
+		if ctx.Err() == nil {
+			a.writeError("启动 ffmpeg 失败：" + err.Error())
+		}
 		return
 	}
 	var waitErr error

@@ -6900,5 +6900,17 @@ function initOps() {
     initFlow();
   }
 
+  // 供远程桌面模块在刷新后获取当前已恢复的会话信息
+  window.FBGetSideState = function (side) {
+    const s = state[side];
+    if (!s || !s.connected || !s.sid) return null;
+    return {
+      sid: s.sid,
+      side: side,
+      info: s.info ? { user: s.info.user, host: s.info.host, port: s.info.port } : null,
+      connected: true,
+    };
+  };
+
   document.addEventListener('DOMContentLoaded', init);
 })();
