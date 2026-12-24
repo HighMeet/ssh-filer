@@ -129,6 +129,8 @@
       p2pLastAt: 0,
       minimized: false,
       winSize: null,
+      winOffX: 0,
+      winOffY: 0,
       // 统计
       rxBytes: 0,
       drawnFrames: 0,
@@ -1012,7 +1014,7 @@
       restoreWindow();
     });
 
-    // 拖动右下角手柄调整窗口大小（尺寸会记忆到 localStorage）
+    // 拖动左上角手柄调整窗口大小（保持右下角固定，尺寸会记忆到 localStorage）
     refs.resize.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -1022,10 +1024,20 @@
       var rect = refs.shell.getBoundingClientRect();
       var startW = rect.width;
       var startH = rect.height;
+      var startOffX = state.winOffX || 0;
+      var startOffY = state.winOffY || 0;
       try { refs.resize.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
       refs.shell.classList.add('rd-resizing');
       function onMove(ev) {
-        applyWindowSize(startW + (ev.clientX - startX), startH + (ev.clientY - startY), false);
+        var s = clampWindowSize(startW - (ev.clientX - startX), startH - (ev.clientY - startY));
+        refs.shell.style.width = s.w + 'px';
+        refs.shell.style.height = s.h + 'px';
+        state.winSize = s;
+        // 窗口在弹窗中居中：通过偏移补偿让右下角固定，左上角手柄跟随鼠标
+        state.winOffX = startOffX - (s.w - startW) / 2;
+        state.winOffY = startOffY - (s.h - startH) / 2;
+        refs.shell.style.transform = 'translate(' + state.winOffX + 'px,' + state.winOffY + 'px)';
+        fitCanvas();
       }
       function onUp(ev) {
         refs.resize.removeEventListener('pointermove', onMove);
