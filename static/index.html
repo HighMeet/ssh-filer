@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2563eb">
+  <title>SSH 文件互传</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link id="favicon" rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=20261224-ai-inline">
+  <link rel="stylesheet" href="/desk.css?v=20261224-viewmenu">
+  <link rel="stylesheet" href="/intel.css">
+  <link rel="stylesheet" href="/ops.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-dot" viewBox="0 0 32 32" aria-hidden="true"><path d="M7 11h18l-5-5m5 15H7l5 5"/></svg>
+      SSH 文件互传
+    </div>
+    <nav class="tool-nav" aria-label="工具">
+      <button id="btnDashboard" class="btn" title="查看实时速率和传输进度"><svg viewBox="0 0 24 24"><path d="M3 19V5m0 14h18M7 14l5-6 4 3 5-7"/></svg>仪表盘</button>
+      <button id="btnClipboard" class="btn" title="共享文本，Ctrl+V 粘贴截图上传"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 5H5v16h14V5h-3M9 12h6m-6 4h4"/></svg>剪贴板</button>
+      <button id="btnTasks" class="btn" title="任务队列、定时同步、传输历史和审计"><svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l4 2"/></svg>任务历史 <span id="taskBadge" class="badge hidden">0</span></button>
+      <button id="btnAi" class="btn"><svg viewBox="0 0 24 24"><path d="M10 3q1 9 9 10-8 1-9 9-1-8-8-9 7-1 8-10ZM19 2v6m-3-3h6"/></svg>AI 助手</button>
+    </nav>
+  </header>
+  <section class="transfer-actions" aria-label="传输选项">
+      <label class="conflict-label">重名处理
+        <select id="conflict">
+          <option value="overwrite">覆盖</option>
+          <option value="skip">跳过</option>
+          <option value="rename">自动重命名</option>
+        </select>
+      </label>
+      <label class="conflict-label">并发数
+        <select id="concurrency" title="同时传输的文件数量（压缩打包时固定为单流）">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="4" selected>4</option>
+          <option value="6">6</option>
+          <option value="8">8</option>
+        </select>
+      </label>
+      <label class="check-label" title="复用未传完的 .filebridge-part 临时文件，完成后自动改名"><input type="checkbox" id="optResume" checked> 断点续传</label>
+      <label class="check-label" title="对比两侧当前目录的同名文件"><input type="checkbox" id="optDiff"> 差异高亮</label>
+      <button class="btn small ai-shortcut" data-ai="Diff">AI 对比目录</button>
+      <span class="mode-warning" id="modeWarning" role="status"></span>
+      <details class="drop settings">
+        <summary class="btn">传输设置</summary>
+        <div class="drop-panel">
+          <strong>同步与校验</strong>
+      <label class="check-label" title="目标端已有同名文件且大小与修改时间一致时跳过"><input type="checkbox" id="optIncremental"> 增量同步</label>
+      <label class="check-label" title="传输完成后比对两端 SHA-256（大文件会额外读取两遍）"><input type="checkbox" id="optVerify"> 校验</label>
+      <label class="check-label" title="tar+gzip 流式打包传输，适合大量小文件；不适用并发/断点续传/校验"><input type="checkbox" id="optCompress"> 压缩传输</label>
+      <label class="check-label" title="移动模式：文件成功传到对端后删除源文件（源目录清空后一并删除）"><input type="checkbox" id="optMove"> 移动</label>
+      <label class="check-label" title="镜像同步：完成后删除目标端在源端不存在的文件和目录（强制覆盖同名项）"><input type="checkbox" id="optMirror"> 镜像</label>
+      <label class="conflict-label">限速
+        <select id="limitKbps" title="当前任务总带宽限制（所有并行文件共享）">
+          <option value="0" selected>不限</option>
+          <option value="1024">1 MB/s</option>
+          <option value="5120">5 MB/s</option>
+          <option value="10240">10 MB/s</option>
+          <option value="20480">20 MB/s</option>
+          <option value="51200">50 MB/s</option>
+        </select>
+      </label>
+      <input id="excludeInput" class="exclude-input" placeholder="排除: .git,*.log" title="目录传输时跳过匹配的文件/目录，逗号或空格分隔，支持 * 通配符，如 .git,node_modules,*.log" spellcheck="false">
+      <label class="check-label" title="任务结束弹出浏览器桌面通知（首次使用需允许通知权限）"><input type="checkbox" id="optNotify" checked> 通知</label>
+          <small>移动会删除已传输的源文件；镜像会清理目标端多余的文件。</small>
+        </div>
+      </details>
+  </section>
+
+  <main class="panes">
+    <section class="pane" id="pane-A" data-side="A">
+      <div class="pane-head">
+        <span class="pane-title" data-role="title">未连接</span>
+        <button class="btn danger" data-role="disconnect">断开连接</button>
+      </div>
+      <div class="tabbar" data-role="tabBar"></div>
+
+      <form class="connect-form" data-role="connectForm" autocomplete="off">
+        <div class="connect-heading">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></svg>
+          <strong>连接 SSH 主机</strong>
+        </div>
+        <div class="row fav-row">
+          <select data-role="favSelect" class="fav-select"><option value="">暂无收藏连接</option></select>
+          <button type="button" class="btn" data-role="favDelete" title="删除当前选中的收藏连接">删除收藏</button>
+        </div>
+        <div class="row">
+          <label class="field grow">主机
+            <input name="host" placeholder="例如 10.30.36.168" spellcheck="false">
+          </label>
+          <label class="field port">端口
+            <input name="port" value="22" inputmode="numeric">
+          </label>
+          <label class="field user">用户
+            <input name="user" placeholder="用户名" spellcheck="false">
+          </label>
+        </div>
+        <div class="row">
+          <label class="field auth">认证方式
+            <select name="auth">
+              <option value="password">密码</option>
+              <option value="key">私钥</option>
+            </select>
+          </label>
+          <label class="field grow" data-auth="password">密码
+            <input name="password" type="password" placeholder="SSH 登录密码">
+          </label>
+          <label class="field grow hidden" data-auth="key">私钥口令（可选）
+            <input name="passphrase" type="password" placeholder="私钥未加密可留空">
+          </label>
+          <label class="field remember-field" title="勾选后把登录密码/私钥口令保存在浏览器本地，刷新后自动回填；仅建议在本机使用，取消勾选会清除已保存的密码">
+            <span class="remember-line"><input type="checkbox" data-role="rememberPwd"> <span data-role="rememberText">记住密码</span></span>
+          </label>
+        </div>
+        <textarea name="privateKey" data-auth="key" class="key-area hidden" spellcheck="false"
+          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        <div class="row form-foot">
+          <button type="submit" class="btn primary" data-role="connectBtn">连接</button>
+          <span class="connect-msg" data-role="connectMsg"></span>
+        </div>
+      </form>
+
+      <div class="browser hidden" data-role="browser">
+        <div class="pathbar">
+          <button class="btn icon" data-role="up" title="上一级">↑</button>
+          <input class="path-input" data-role="pathInput" placeholder="输入路径后回车（支持 ~）" spellcheck="false">
+          <button class="btn" data-role="go">前往</button>
+          <button class="btn" data-role="refresh">刷新</button>
+          <details class="drop bookmarks">
+            <summary class="btn">书签</summary>
+            <div class="drop-panel">
+          <select class="bm-select" data-role="bookmarkSelect" title="目录书签"><option value="">书签</option></select>
+          <button class="btn" data-role="bookmarkAdd" title="把当前目录加入书签">加书签</button>
+          <button class="btn" data-role="bookmarkDel" title="删除选中的书签">删书签</button>
+            </div>
+          </details>
+        </div>
+        <div class="directory-line">
+          <div class="crumbs" data-role="crumbs"></div>
+          <button class="btn small" data-role="mkdir">新建目录</button>
+          <button class="btn small" data-role="upload" title="上传文件（同名文件将被覆盖）">上传</button>
+          <input type="file" data-role="fileInput" multiple class="hidden">
+          <details class="drop directory-ai">
+            <summary class="btn small ai-shortcut">AI 目录</summary>
+            <div class="drop-panel">
+              <button class="btn" data-ai="Org">自动归类整理</button>
+              <button class="btn" data-ai="Scan">大文件与重复分析</button>
+              <button class="btn" data-ai="Doc">生成目录说明</button>
+            </div>
+          </details>
+        </div>
+        <div class="list-wrap">
+          <table class="file-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" data-role="checkAll" title="全选/取消全选"></th>
+                <th class="sortable" data-sort="name" title="点击按名称排序">名称<span class="sort-arrow"></span></th>
+                <th class="col-size sortable" data-sort="size" title="点击按大小排序">大小<span class="sort-arrow"></span></th>
+                <th class="col-time sortable" data-sort="time" title="点击按修改时间排序">修改时间<span class="sort-arrow"></span></th>
+                <th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody data-role="tbody"></tbody>
+          </table>
+          <div class="empty hidden" data-role="empty">空目录</div>
+        </div>
+        <div class="pane-foot">
+          <div class="foot-left">
+            <input class="filter-input" data-role="filterInput" placeholder="按名称过滤…" spellcheck="false">
+            <button class="btn small ai-shortcut" data-ai="Filter" title="自然语言选中当前目录的文件">AI 筛选</button>
+            <button class="btn small ai-shortcut" data-ai="Search" title="递归搜索文件名和文本内容">AI 搜索</button>
+            <label class="muted" title="显示以点开头的隐藏文件"><input type="checkbox" data-role="showHidden"> 隐藏文件</label>
+          </div>
+          <span class="muted foot-info" data-role="footInfo"></span>
+          <div class="foot-actions">
+            <button class="btn small" data-role="cmdBtn" title="在当前机器执行 Shell 命令">命令</button>
+            <button class="btn small" data-role="touchBtn" title="在当前目录新建空白文件">新建文件</button>
+            <details class="drop file-tools">
+              <summary class="btn small">更多操作</summary>
+              <div class="drop-panel">
+            <button class="btn small" data-role="chmodBtn" disabled title="修改选中项目的权限">权限</button>
+            <button class="btn small" data-role="compressBtn" disabled title="把选中项目压缩为 zip / tar.gz">压缩</button>
+            <button class="btn small" data-role="extractBtn" disabled title="解压选中的压缩包">解压</button>
+            <button class="btn small" data-role="duBtn" disabled title="统计选中项目的总大小">统计</button>
+              </div>
+            </details>
+            <button class="btn small ai-shortcut" data-role="aiRenameShortcut" data-ai="Rename" disabled>AI 改名</button>
+            <button class="btn small" data-role="renameBtn" disabled title="重命名选中的单个项目">重命名</button>
+            <button class="btn small danger" data-role="deleteBtn" disabled title="删除选中的项目">删除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="transfer-arrows">
+      <button class="btn small ai-shortcut" data-ai="Plan" title="按当前方向、目录和已选文件生成传输计划">AI 传输</button>
+      <button id="btnAB" class="btn primary arrow-btn" disabled title="把左侧选中的文件或目录传到右侧当前目录" aria-label="从左向右传输">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="btnBA" class="btn primary arrow-btn" disabled title="把右侧选中的文件或目录传到左侧当前目录" aria-label="从右向左传输">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="btn small ai-shortcut" data-ai="Wf" title="创建目录、传输、完成通知">AI 工作流</button>
+    </div>
+
+    <section class="pane" id="pane-B" data-side="B">
+      <div class="pane-head">
+        <span class="pane-title" data-role="title">未连接</span>
+        <button class="btn danger" data-role="disconnect">断开连接</button>
+      </div>
+      <div class="tabbar" data-role="tabBar"></div>
+
+      <form class="connect-form" data-role="connectForm" autocomplete="off">
+        <div class="connect-heading">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></svg>
+          <strong>连接 SSH 主机</strong>
+        </div>
+        <div class="row fav-row">
+          <select data-role="favSelect" class="fav-select"><option value="">暂无收藏连接</option></select>
+          <button type="button" class="btn" data-role="favDelete" title="删除当前选中的收藏连接">删除收藏</button>
+        </div>
+        <div class="row">
+          <label class="field grow">主机
+            <input name="host" placeholder="例如 10.30.36.181" spellcheck="false">
+          </label>
+          <label class="field port">端口
+            <input name="port" value="22" inputmode="numeric">
+          </label>
+          <label class="field user">用户
+            <input name="user" placeholder="用户名" spellcheck="false">
+          </label>
+        </div>
+        <div class="row">
+          <label class="field auth">认证方式
+            <select name="auth">
+              <option value="password">密码</option>
+              <option value="key">私钥</option>
+            </select>
+          </label>
+          <label class="field grow" data-auth="password">密码
+            <input name="password" type="password" placeholder="SSH 登录密码">
+          </label>
+          <label class="field grow hidden" data-auth="key">私钥口令（可选）
+            <input name="passphrase" type="password" placeholder="私钥未加密可留空">
+          </label>
+          <label class="field remember-field" title="勾选后把登录密码/私钥口令保存在浏览器本地，刷新后自动回填；仅建议在本机使用，取消勾选会清除已保存的密码">
+            <span class="remember-line"><input type="checkbox" data-role="rememberPwd"> <span data-role="rememberText">记住密码</span></span>
+          </label>
+        </div>
+        <textarea name="privateKey" data-auth="key" class="key-area hidden" spellcheck="false"
+          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        <div class="row form-foot">
+          <button type="submit" class="btn primary" data-role="connectBtn">连接</button>
+          <span class="connect-msg" data-role="connectMsg"></span>
+        </div>
+      </form>
+
+      <div class="browser hidden" data-role="browser">
+        <div class="pathbar">
+          <button class="btn icon" data-role="up" title="上一级">↑</button>
+          <input class="path-input" data-role="pathInput" placeholder="输入路径后回车（支持 ~）" spellcheck="false">
+          <button class="btn" data-role="go">前往</button>
+          <button class="btn" data-role="refresh">刷新</button>
+          <details class="drop bookmarks">
+            <summary class="btn">书签</summary>
+            <div class="drop-panel">
+          <select class="bm-select" data-role="bookmarkSelect" title="目录书签"><option value="">书签</option></select>
+          <button class="btn" data-role="bookmarkAdd" title="把当前目录加入书签">加书签</button>
+          <button class="btn" data-role="bookmarkDel" title="删除选中的书签">删书签</button>
+            </div>
+          </details>
+        </div>
+        <div class="directory-line">
+          <div class="crumbs" data-role="crumbs"></div>
+          <button class="btn small" data-role="mkdir">新建目录</button>
+          <button class="btn small" data-role="upload" title="上传文件（同名文件将被覆盖）">上传</button>
+          <input type="file" data-role="fileInput" multiple class="hidden">
+          <details class="drop directory-ai">
+            <summary class="btn small ai-shortcut">AI 目录</summary>
+            <div class="drop-panel">
+              <button class="btn" data-ai="Org">自动归类整理</button>
+              <button class="btn" data-ai="Scan">大文件与重复分析</button>
+              <button class="btn" data-ai="Doc">生成目录说明</button>
+            </div>
+          </details>
+        </div>
+        <div class="list-wrap">
+          <table class="file-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" data-role="checkAll" title="全选/取消全选"></th>
+                <th class="sortable" data-sort="name" title="点击按名称排序">名称<span class="sort-arrow"></span></th>
+                <th class="col-size sortable" data-sort="size" title="点击按大小排序">大小<span class="sort-arrow"></span></th>
+                <th class="col-time sortable" data-sort="time" title="点击按修改时间排序">修改时间<span class="sort-arrow"></span></th>
+                <th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody data-role="tbody"></tbody>
+          </table>
+          <div class="empty hidden" data-role="empty">空目录</div>
+        </div>
+        <div class="pane-foot">
+          <div class="foot-left">
+            <input class="filter-input" data-role="filterInput" placeholder="按名称过滤…" spellcheck="false">
+            <button class="btn small ai-shortcut" data-ai="Filter" title="自然语言选中当前目录的文件">AI 筛选</button>
+            <button class="btn small ai-shortcut" data-ai="Search" title="递归搜索文件名和文本内容">AI 搜索</button>
+            <label class="muted" title="显示以点开头的隐藏文件"><input type="checkbox" data-role="showHidden"> 隐藏文件</label>
+          </div>
+          <span class="muted foot-info" data-role="footInfo"></span>
+          <div class="foot-actions">
+            <button class="btn small" data-role="cmdBtn" title="在当前机器执行 Shell 命令">命令</button>
+            <button class="btn small" data-role="touchBtn" title="在当前目录新建空白文件">新建文件</button>
+            <details class="drop file-tools">
+              <summary class="btn small">更多操作</summary>
+              <div class="drop-panel">
+            <button class="btn small" data-role="chmodBtn" disabled title="修改选中项目的权限">权限</button>
+            <button class="btn small" data-role="compressBtn" disabled title="把选中项目压缩为 zip / tar.gz">压缩</button>
+            <button class="btn small" data-role="extractBtn" disabled title="解压选中的压缩包">解压</button>
+            <button class="btn small" data-role="duBtn" disabled title="统计选中项目的总大小">统计</button>
+              </div>
+            </details>
+            <button class="btn small ai-shortcut" data-role="aiRenameShortcut" data-ai="Rename" disabled>AI 改名</button>
+            <button class="btn small" data-role="renameBtn" disabled title="重命名选中的单个项目">重命名</button>
+            <button class="btn small danger" data-role="deleteBtn" disabled title="删除选中的项目">删除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="progressPanel" class="progress-panel hidden">
+    <div class="progress-head">
+      <strong data-role="ptitle">准备中…</strong>
+      <span class="pstats muted" data-role="pstats"></span>
+      <span class="spacer"></span>
+      <button class="btn" data-role="ppause" title="暂停或继续当前任务">暂停</button>
+      <button class="btn" data-role="pcancel">取消</button>
+      <button class="btn primary hidden" data-role="pclose">关闭</button>
+    </div>
+    <div class="progress-track"><div class="progress-fill" data-role="pfill"></div></div>
+    <div class="progress-detail muted" data-role="pdetail"></div>
+    <details class="progress-errors hidden" data-role="perrors">
+      <summary data-role="perrorsSummary">错误详情</summary>
+      <ul data-role="perrorsList"></ul>
+    </details>
+  </div>
+
+  <aside id="taskDrawer" class="drawer hidden">
+    <div class="drawer-head">
+      <strong>任务中心</strong>
+      <span class="spacer"></span>
+      <button class="btn" id="btnDrawerClose" aria-label="关闭任务中心" title="关闭（Esc）">×</button>
+    </div>
+    <nav class="task-nav" aria-label="任务中心视图">
+      <button data-view="queue">任务队列<span id="queueCount"></span></button>
+      <button data-view="history">传输历史</button>
+      <button data-view="audit">操作审计</button>
+      <button data-view="schedule">定时同步</button>
+    </nav>
+    <div class="drawer-body">
+      <section class="drawer-section" data-panel="queue">
+        <h4>当前与排队</h4>
+        <div id="queueList" class="task-list"><div class="muted empty-tip">暂无任务</div></div>
+      </section>
+      <section class="drawer-section" data-panel="schedule">
+        <h4>定时同步 <button class="btn small" id="btnAddSchedule" title="按固定间隔把一侧目录同步到另一侧">新建定时同步</button></h4>
+        <div id="scheduleList" class="task-list"><div class="muted empty-tip">暂无定时同步</div></div>
+      </section>
+      <section class="drawer-section" data-panel="schedule">
+        <h4>定时限速</h4>
+        <div class="limit-plan">
+          <label class="check-label"><input type="checkbox" id="limitPlanEnabled"> 启用全速时段</label>
+          <input type="time" id="limitPlanStart" value="00:00">
+          <span class="muted">至</span>
+          <input type="time" id="limitPlanEnd" value="07:00">
+          <span class="muted">该时段不限速，其余时间按顶栏限速值执行（同时作用于上传/下载）</span>
+        </div>
+      </section>
+      <section class="drawer-section" data-panel="history">
+        <div class="record-tools">
+          <div class="history-filters">
+            <input id="historyKeyword" type="search" placeholder="搜索主机、文件或目标路径" aria-label="搜索传输历史">
+            <select id="historyStatus" aria-label="任务状态">
+              <option value="">全部状态</option><option value="done">已完成</option><option value="partial">部分失败</option><option value="error">失败</option><option value="canceled">已取消</option>
+            </select>
+          </div>
+          <div class="record-actions">
+            <span id="historyCount" class="muted"></span>
+            <details class="drop"><summary class="btn small">导出全部</summary>
+              <div class="drop-panel">
+                <a class="btn" href="/api/history/export?format=csv" download>CSV</a>
+                <a class="btn" href="/api/history/export?format=json" download>JSON</a>
+                <a class="btn" href="/api/history/export?format=md" download>Markdown</a>
+              </div>
+            </details>
+            <button class="btn small danger" id="btnClearHistory">清空历史</button>
+          </div>
+        </div>
+        <div id="historyList" class="task-list"><div class="muted empty-tip">暂无历史</div></div>
+      </section>
+      <section class="drawer-section" data-panel="audit">
+        <div class="record-tools">
+        <form class="audit-filters">
+          <input id="auditKeyword" type="search" placeholder="搜索路径、操作或详情" aria-label="审计关键词">
+          <select id="auditAction" aria-label="操作类型">
+            <option value="all">全部操作</option>
+            <option value="upload">上传</option>
+            <option value="download">下载</option>
+            <option value="delete">删除</option>
+            <option value="rename">重命名</option>
+            <option value="mkdir">新建目录</option>
+            <option value="touch">新建文件</option>
+            <option value="chmod">权限</option>
+            <option value="compress">压缩</option>
+            <option value="extract">解压</option>
+            <option value="move">移动</option>
+            <option value="command">命令</option>
+            <option value="edit_save">编辑保存</option>
+            <option value="transfer">传输</option>
+          </select>
+          <input id="auditMachine" placeholder="用户名、主机或端口" aria-label="机器">
+          <label>从<input id="auditFrom" type="date"></label>
+          <label>至<input id="auditTo" type="date"></label>
+          <div class="filter-buttons"><button type="reset" class="btn">重置</button><button class="btn primary" id="btnAuditFilter">筛选</button></div>
+        </form>
+        <div class="record-actions">
+          <span id="auditCount" class="muted"></span>
+          <button class="btn small" id="btnAuditRefresh">刷新</button>
+          <details class="drop"><summary class="btn small">导出结果</summary>
+            <div class="drop-panel">
+              <a class="btn" id="linkAuditCsv" href="/api/audit/export?format=csv" download>CSV</a>
+              <a class="btn" id="linkAuditJson" href="/api/audit/export?format=json" download>JSON</a>
+            </div>
+          </details>
+          <button class="btn small danger" id="btnAuditClear">清空全部</button>
+        </div>
+        </div>
+        <div id="auditList" class="task-list"><div class="muted empty-tip">暂无审计记录</div></div>
+      </section>
+    </div>
+  </aside>
+
+  <div id="viewerModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong data-role="viewerTitle">文件查看</strong>
+        <span class="muted modal-sub" data-role="viewerPath"></span>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="viewerClose">关闭</button>
+      </div>
+      <div class="modal-toolbar">
+        <button class="btn small" data-role="viewerReload">刷新</button>
+        <label class="check-label" title="每 2 秒读取文件末尾 200 行"><input type="checkbox" data-role="viewerTail"> 尾部跟随（tail 200 行）</label>
+        <button class="btn small primary" data-role="viewerSave" disabled title="将编辑后的内容写回远端文件">保存</button>
+        <button class="btn small" data-role="viewerAi" title="用 AI 解读当前文件/日志内容（会发送当前可见文本片段）">AI 解读</button>
+        <span class="muted" data-role="viewerStatus"></span>
+      </div>
+      <div class="ai-result hidden" data-role="viewerAiResult">
+        <div class="ai-result-head"><strong>AI 解读</strong><span class="spacer"></span><button class="btn small" data-role="viewerAiClose">收起</button></div>
+        <pre class="ai-mini-output" data-role="viewerAiText"></pre>
+      </div>
+      <textarea class="viewer-text" data-role="viewerText" spellcheck="false" readonly></textarea>
+    </div>
+  </div>
+
+  <div id="termModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong data-role="termTitle">远程命令</strong>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="termClose">关闭</button>
+      </div>
+      <div class="term-input-row">
+        <input class="term-input" data-role="termInput" placeholder="输入命令后回车执行，例如 df -h" spellcheck="false">
+        <button class="btn" data-role="termAi" title="用自然语言描述需求，AI 生成命令后填入输入框（不会自动执行）">AI 生成</button>
+        <button class="btn primary" data-role="termRun">执行</button>
+      </div>
+      <pre class="term-output" data-role="termOutput">输入命令后按回车执行（一次性非交互命令，超时默认 60 秒）</pre>
+    </div>
+  </div>
+
+  <div id="scheduleModal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <strong>新建定时同步</strong>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="schedClose">关闭</button>
+      </div>
+      <div class="sched-form">
+        <label>方向
+          <select data-role="schedDir">
+            <option value="AB">左侧 → 右侧</option>
+            <option value="BA">右侧 → 左侧</option>
+          </select>
+        </label>
+        <label>源目录
+          <input data-role="schedSrcDir" spellcheck="false">
+        </label>
+        <label>目标目录
+          <input data-role="schedDstDir" spellcheck="false">
+        </label>
+        <label>间隔（分钟）
+          <input data-role="schedInterval" type="number" min="1" value="30">
+        </label>
+        <div class="row sched-checks">
+          <label class="check-label"><input type="checkbox" data-role="schedIncremental" checked> 增量同步（跳过未变化文件）</label>
+          <label class="check-label"><input type="checkbox" data-role="schedMirror" checked> 镜像同步（删除目标端多余文件）</label>
+        </div>
+        <div class="row">
+          <button class="btn primary" data-role="schedSave">保存定时任务</button>
+          <span class="muted" data-role="schedHint" title="页面打开期间由浏览器按间隔自动提交任务；断网或未连接时会跳过本次"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="aiModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong data-role="aiTitle">AI 助手</strong>
+        <span class="muted modal-sub" data-role="aiCtx"></span>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="aiClose">关闭</button>
+      </div>
+      <div class="ai-tabs">
+        <button class="ai-tab active" data-aitab="assist">文件助手</button>
+        <button class="ai-tab" data-aitab="workflow">工作流</button>
+        <button class="ai-tab" data-aitab="diff">目录对比</button>
+        <button class="ai-tab" data-aitab="smart">筛选 / 重命名 / 搜索</button>
+        <button class="ai-tab" data-aitab="manager">文件管家</button>
+        <button class="ai-tab" data-aitab="settings">AI 设置</button>
+      </div>
+      <div class="ai-body">
+        <section class="ai-panel" data-aipanel="assist">
+          <p class="muted ai-tip">用自然语言描述要传到对侧当前目录的内容，AI 会生成传输计划供预览确认，不会直接执行。</p>
+          <textarea class="ai-textarea" data-role="aiInstruction" placeholder="例如：把左侧当前目录所有 .log 文件传到右侧，排除 *.gz，增量同步；或：把文件夹 folder 镜像同步到右侧" spellcheck="false"></textarea>
+          <div class="row ai-actions">
+            <label>方向 <select data-role="aiPlanDir"><option value="AB">左侧 → 右侧</option><option value="BA">右侧 → 左侧</option></select></label>
+            <button class="btn primary" data-role="aiPlanBtn">生成传输计划</button>
+            <button class="btn small" data-role="aiPlanClear">清空</button>
+            <span class="muted" data-role="aiPlanStatus"></span>
+          </div>
+          <div class="ai-result hidden" data-role="aiPlanPreview"></div>
+        </section>
+
+        <section class="ai-panel hidden" data-aipanel="workflow">
+          <p class="muted ai-tip">一句话描述多步任务，例如“把 *.log 传到右侧 backup 子目录并校验，完成后提示我”。AI 生成「创建目录 → 传输 → 通知」步骤，预览确认后执行。</p>
+          <textarea class="ai-textarea" data-role="aiWfInstruction" placeholder="例如：把左侧 *.log 文件传到右侧新建的 backup 子目录，开启校验和增量，完成后通知我备份完成" spellcheck="false"></textarea>
+          <div class="row ai-actions">
+            <label>方向 <select data-role="aiWfDir"><option value="AB">左侧 → 右侧</option><option value="BA">右侧 → 左侧</option></select></label>
+            <button class="btn primary" data-role="aiWfBtn">生成工作流</button>
+            <span class="muted" data-role="aiWfStatus"></span>
+          </div>
+          <div class="ai-result hidden" data-role="aiWfPreview"></div>
+        </section>
+
+        <section class="ai-panel hidden" data-aipanel="diff">
+          <p class="muted ai-tip">对比左右面板当前目录（新增/修改/类型冲突/目标多余），由 AI 总结差异并给同步建议；可一键生成镜像同步任务（删除目标端多余项前会二次确认）。</p>
+          <div class="muted ai-ctx-line" data-role="aiDiffCtx"></div>
+          <div class="row ai-actions">
+            <button class="btn primary" data-role="aiDiffBtn">对比并生成 AI 建议</button>
+            <button class="btn small" data-role="aiMirrorAB" disabled title="左侧目录作为源，右侧当前目录镜像为与左侧一致">镜像：左侧 → 右侧</button>
+            <button class="btn small" data-role="aiMirrorBA" disabled title="右侧目录作为源，左侧当前目录镜像为与右侧一致">镜像：右侧 → 左侧</button>
+            <span class="muted" data-role="aiDiffStatus"></span>
+          </div>
+          <div class="ai-result hidden" data-role="aiDiffResult"></div>
+        </section>
+
+        <section class="ai-panel hidden" data-aipanel="smart">
+          <div data-tool="Filter"><h4>智能筛选当前列表</h4>
+          <p class="muted ai-tip">从指定面板当前目录条目中按描述选中文件（不会自动删除，只改变勾选状态）。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiFilterSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <input class="ai-input" data-role="aiFilterQuery" placeholder="例如：选中所有日志和大于 1MB 的文件" spellcheck="false">
+            <button class="btn primary" data-role="aiFilterBtn">筛选并选中</button>
+          </div>
+          <div class="muted" data-role="aiFilterStatus"></div>
+
+          </div>
+          <div data-tool="Rename"><h4>批量重命名建议</h4>
+          <p class="muted ai-tip">AI 生成重命名映射预览，确认后逐个调用重命名；只允许同目录内改名，不会移动目录。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiRenameSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <input class="ai-input" data-role="aiRenameQuery" placeholder="例如：给所有 .txt 文件名加前缀 archived_" spellcheck="false">
+            <button class="btn" data-role="aiRenameBtn">生成重命名建议</button>
+            <button class="btn primary" data-role="aiRenameApply" disabled>应用重命名</button>
+          </div>
+          <div class="ai-result hidden" data-role="aiRenamePreview"></div>
+          <div class="muted" data-role="aiRenameStatus"></div>
+
+          </div>
+          <div data-tool="Search"><h4>文件内容语义搜索</h4>
+          <p class="muted ai-tip">AI 把搜索需求转换成关键词/扩展名，后端递归扫描文件名与常见文本文件内容（有数量上限）。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiSearchSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <input class="ai-input" data-role="aiSearchQuery" placeholder="例如：查找包含 error 或报错的日志" spellcheck="false">
+            <button class="btn primary" data-role="aiSearchBtn">AI 搜索</button>
+            <span class="muted" data-role="aiSearchStatus"></span>
+          </div>
+          <div class="ai-result hidden" data-role="aiSearchResult"></div>
+          </div>
+        </section>
+
+        <section class="ai-panel hidden" data-aipanel="manager">
+          <div data-tool="Doc"><h4>目录说明文档</h4>
+          <p class="muted ai-tip">AI 根据当前目录列表生成 Markdown 说明文档，可保存到当前目录。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiDocSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <button class="btn" data-role="aiDocBtn">生成说明文档</button>
+            <input class="ai-input ai-input-inline" data-role="aiDocName" value="README.ai.md" spellcheck="false">
+            <button class="btn primary" data-role="aiDocSave" disabled>保存到当前目录</button>
+          </div>
+          <div class="ai-result hidden" data-role="aiDocPreview"></div>
+          <div class="muted" data-role="aiDocStatus"></div>
+
+          </div>
+          <div data-tool="Org"><h4>自动归类整理</h4>
+          <p class="muted ai-tip">AI 给出“子目录 → 文件列表”整理方案，预览确认后创建目录并移动文件（仅当前目录内文件）。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiOrgSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <input class="ai-input" data-role="aiOrgQuery" placeholder="例如：按文件类型归类：日志、文档、压缩包、其他" spellcheck="false">
+            <button class="btn" data-role="aiOrgBtn">生成整理方案</button>
+            <button class="btn primary" data-role="aiOrgApply" disabled>应用整理</button>
+          </div>
+          <div class="ai-result hidden" data-role="aiOrgPreview"></div>
+          <div class="muted" data-role="aiOrgStatus"></div>
+
+          </div>
+          <div data-tool="Scan"><h4>大文件与重复文件</h4>
+          <p class="muted ai-tip">递归扫描当前目录，统计大文件 Top 10 与大小+内容哈希相同的重复组，并可让 AI 给出清理建议（不会自动删除）。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiScanSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <button class="btn" data-role="aiScanBtn">分析大文件与重复文件</button>
+            <button class="btn" data-role="aiScanAdvice" disabled>AI 清理建议</button>
+            <span class="muted" data-role="aiScanStatus"></span>
+          </div>
+          <div class="ai-result hidden" data-role="aiScanResult"></div>
+
+          </div>
+          <div data-tool="Name"><h4>AI 起名</h4>
+          <p class="muted ai-tip">先在列表里选中一个文件（压缩包、日志、文档均可），AI 给出 3 个更清晰的命名建议，可一键重命名。</p>
+          <div class="row ai-actions">
+            <label>面板 <select data-role="aiNameSide"><option value="A">左侧</option><option value="B">右侧</option></select></label>
+            <input class="ai-input" data-role="aiNameQuery" placeholder="可选：补充说明用途，例如“这是数据库月度备份包”" spellcheck="false">
+            <button class="btn" data-role="aiNameBtn">为选中项生成命名建议</button>
+          </div>
+          <div class="ai-result hidden" data-role="aiNameResult"></div>
+          <div class="muted" data-role="aiNameStatus"></div>
+          </div>
+        </section>
+
+        <section class="ai-panel hidden" data-aipanel="settings">
+          <p class="muted ai-tip">支持 OpenAI 兼容接口（DeepSeek、通义、Kimi、OpenAI 等）与本地/内网 Ollama（OpenAI 兼容端点）。API Key 仅保存在服务端本机配置文件（权限 600），页面只显示脱敏提示。</p>
+          <div class="sched-form ai-settings-form">
+            <label>服务类型
+              <select data-role="aiProvider">
+                <option value="openai">OpenAI 兼容 API（云端，需要 API Key）</option>
+                <option value="ollama">Ollama / 本地内网模型（OpenAI 兼容端点）</option>
+              </select>
+            </label>
+            <label>Base URL
+              <input data-role="aiBaseUrl" placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1" spellcheck="false">
+            </label>
+            <label>模型名称
+              <input data-role="aiModel" placeholder="例如 deepseek-chat、qwen2.5:7b" spellcheck="false">
+            </label>
+            <label>API Key <span class="muted" data-role="aiKeyHint"></span>
+              <input data-role="aiApiKey" type="password" placeholder="留空表示不修改已保存的 Key" autocomplete="off">
+            </label>
+            <label class="check-label"><input type="checkbox" data-role="aiClearKey"> 清除已保存的 API Key</label>
+            <label class="check-label" title="对 deepseek-flash 等混合推理模型关闭深度思考，避免推理 token 耗尽输出预算导致返回空内容；若使用官方非推理模型或网关不识别该参数会自动忽略"><input type="checkbox" data-role="aiDisableThinking"> 关闭深度思考/推理（推荐）</label>
+            <div class="row">
+              <button class="btn primary" data-role="aiSaveCfg">保存设置</button>
+              <button class="btn" data-role="aiTestCfg">测试连接</button>
+              <span class="muted" data-role="aiCfgStatus"></span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="aiResultModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong data-role="aiResultTitle">AI 结果</strong>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="aiResultClose">关闭</button>
+      </div>
+      <pre class="ai-output" data-role="aiResultText"></pre>
+    </div>
+  </div>
+
+  <div id="dashModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong>传输仪表盘</strong>
+        <span class="muted modal-sub" data-role="dashSummary"></span>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="dashClose">关闭</button>
+      </div>
+      <div class="dash-body">
+        <div class="dash-top">
+          <div class="dash-gauge">
+            <svg viewBox="0 0 120 120" class="ring">
+              <circle cx="60" cy="60" r="50" class="ring-bg"></circle>
+              <circle cx="60" cy="60" r="50" class="ring-fg" data-role="dashRing"></circle>
+            </svg>
+            <div class="ring-label"><strong data-role="dashPct">0%</strong><span class="muted">当前任务</span></div>
+          </div>
+          <div class="dash-stats">
+            <div><span class="muted">实时速度</span><strong data-role="dashSpeed">0 B/s</strong></div>
+            <div><span class="muted">进度</span><strong data-role="dashBytes">—</strong></div>
+            <div><span class="muted">队列</span><strong data-role="dashQueue">空闲</strong></div>
+            <label class="check-label" title="传输完成后播放提示音（浏览器需要先与页面交互）"><input type="checkbox" data-role="dashSound"> 完成时播放提示音</label>
+          </div>
+        </div>
+        <div class="dash-chart-head"><span class="muted">实时速度曲线（最近 60 个采样）</span><span class="muted" data-role="dashDir"></span></div>
+        <canvas class="dash-canvas" data-role="dashCanvas" width="760" height="170"></canvas>
+        <div class="dash-dirs">
+          <div class="dash-dir-card" data-role="dashCardA">左侧：<span data-role="dashA">空闲</span></div>
+          <div class="dash-dir-card" data-role="dashCardB">右侧：<span data-role="dashB">空闲</span></div>
+        </div>
+        <div class="muted dash-tip">提示：完成时会播放提示音并展示庆祝动画；浏览器标签页标题、图标和 PWA 角标也会显示实时进度/速率。</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="clipModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <strong>共享剪贴板</strong>
+        <span class="muted modal-sub" data-role="clipStatus"></span>
+        <span class="spacer"></span>
+        <button class="btn small" data-role="clipClose">关闭</button>
+      </div>
+      <div class="clip-body">
+        <p class="muted ai-tip">在这里暂存文本，同一服务上的其他浏览器/设备打开「剪贴板」即可看到并取走；也可以在任意位置按 Ctrl+V 直接粘贴截图上传到当前聚焦面板的当前目录。</p>
+        <textarea class="ai-textarea clip-text" data-role="clipText" placeholder="输入或粘贴文本，点击“保存到共享剪贴板”" spellcheck="false"></textarea>
+        <div class="row ai-actions">
+          <button class="btn primary" data-role="clipSave">保存到共享剪贴板</button>
+          <button class="btn" data-role="clipRefresh">刷新读取</button>
+          <button class="btn" data-role="clipPull">从本机剪贴板粘贴</button>
+          <button class="btn" data-role="clipCopy">复制到本机剪贴板</button>
+          <button class="btn small danger" data-role="clipClear">清空</button>
+          <span class="muted" data-role="clipHint"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="celebrate" class="celebrate hidden">
+    <div class="celebrate-card">
+      <div class="celebrate-check">✓</div>
+      <div class="celebrate-title" data-role="celebrateTitle"></div>
+      <div class="celebrate-sub" data-role="celebrateSub"></div>
+    </div>
+  </div>
+
+  <div id="ctxMenu" class="ctx-menu hidden"></div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <link rel="stylesheet" href="/ai-format.css">
+  <script src="/ai-format.js"></script>
+  <script src="/app.js?v=20261224-viewmenu"></script>
+</body>
+</html>

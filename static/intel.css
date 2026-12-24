@@ -1,0 +1,17 @@
+.intel-tools { display:flex; flex-wrap:wrap; gap:5px; padding:6px; max-height:22vh; overflow:auto; flex:none; }
+.intel-btn { font:inherit; font-size:13px; color:inherit; background:transparent; border:1px solid #8494ab80; border-radius:6px; padding:5px 9px; cursor:pointer; }
+.intel-btn:hover, .intel-btn:focus-visible { background:#488cff25; border-color:#488cff; }
+.intel-btn:disabled { opacity:.55; cursor:wait; }
+.intel-panel { color-scheme:light dark; color:CanvasText; background:Canvas; width:min(900px,92vw); max-height:86vh; box-sizing:border-box; padding:0 16px 16px; border:1px solid #8494ab80; border-radius:12px; overflow:auto; overflow-wrap:anywhere; box-shadow:0 16px 60px #0004; }
+.intel-panel::backdrop { background:#10182780; }
+.intel-panel > header { display:flex; align-items:center; justify-content:space-between; gap:12px; position:sticky; top:0; background:Canvas; padding:12px 0; z-index:1; }
+.intel-panel .intel-btn { margin:4px 6px 4px 0; }
+.intel-panel textarea, .intel-panel input:not([type=checkbox]) { display:block; width:100%; box-sizing:border-box; padding:9px; margin:8px 0; font:inherit; }
+.intel-panel textarea { height:22vh; resize:vertical; }
+.intel-panel pre, .intel-panel blockquote { white-space:pre-wrap; overflow-wrap:anywhere; background:#8294af18; padding:12px; margin:10px 0; }
+.intel-grid { max-height:57vh; overflow:auto; margin-top:10px; }
+.intel-grid > div { display:grid; grid-template-columns:28px repeat(2,minmax(0,1fr)); border-bottom:1px solid #8494ab30; }
+.intel-grid code { white-space:pre-wrap; overflow-wrap:anywhere; padding:4px; border-left:1px solid #8494ab40; }
+.intel-grid .changed code:first-of-type { background:#e4555520; }
+.intel-grid .changed code:last-of-type { background:#19b97822; }
+.intel-grid .changed:has(:checked) { outline:2px solid #488cff; outline-offset:-2px; }

@@ -1,0 +1,8 @@
+.ai-format { white-space: normal; overflow-wrap: anywhere; min-width: 0; text-align: left; }
+.ai-format > div:first-child { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; }
+.ai-format button[aria-pressed=true] { font-weight: bold; outline: 2px solid currentColor; }
+.ai-format > div:last-child { overflow: auto; }
+.ai-format pre { white-space: pre-wrap; margin: .5rem 0; }
+.ai-format table { border-collapse: collapse; }
+.ai-format th, .ai-format td { padding: .3rem .6rem; border: 1px solid currentColor; }
+.ai-format ul, .ai-format ol { padding-left: 2em; }

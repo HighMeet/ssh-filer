@@ -1,0 +1,16 @@
+#opsLauncher { position:fixed; bottom:1rem; right:1rem; z-index:90; background:#155acc; color:white; padding:.65rem 1rem; border:0; border-radius:2rem; cursor:pointer; }
+#opsPanel { box-sizing:border-box; width:min(900px,96vw); max-height:90vh; overflow:auto; margin:auto; padding:clamp(14px,3vw,32px); border:1px solid #ccd6e4; border-radius:16px; background:#f8fafc; color:#192d48; box-shadow:0 20px 70px #10233844; font:14px/1.6 system-ui,sans-serif; }
+#opsPanel::backdrop { background:#10233888; }
+#opsPanel h2 { margin:0 0 8px; }
+#opsPanel h3 { margin:18px 0 6px; padding-top:12px; border-top:1px solid #dce4ef; }
+#opsPanel :is(input,select,textarea,button) { box-sizing:border-box; max-width:100%; margin:4px 6px 4px 0; border:1px solid #bdcce0; border-radius:7px; padding:7px 10px; background:white; color:inherit; font:inherit; }
+#opsPanel button { cursor:pointer; color:#154fa6; }
+#opsPanel button:hover { background:#e1eeff; }
+#opsPanel :is(#restoreOps,#haltOps) { color:#af3224; }
+#opsPanel #closeOps { float:right; }
+#opsPanel :is(textarea,#health) { width:100%; resize:vertical; }
+#opsPanel #space { width:9em; }
+#opsPanel label { display:inline-block; margin-right:14px; overflow-wrap:anywhere; }
+#opsPanel pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:26vh; overflow:auto; padding:12px; background:#122239; color:#dbedff; border-radius:8px; line-height:1.65; }
+#opsPanel pre:empty { display:none; }
+#opsPanel #pair { color:#355b89; overflow-wrap:anywhere; margin-bottom:8px; }
