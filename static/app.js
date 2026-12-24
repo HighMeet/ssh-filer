@@ -49,6 +49,10 @@
       sortAsc: true,
       info: null,
       connKey: '',
+      kind: '',
+      repoName: '',
+      url: '',
+      caps: null,
     };
   }
 
@@ -116,6 +120,177 @@
       g.toast.classList.add('hidden');
     }, 3800);
   }
+
+  // ---------- 通用消息 / 确认 / 输入弹窗（替代浏览器原生 alert / confirm / prompt） ----------
+  const FB_ICON_ASK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2.9-1.2 1.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16.4" r="1" fill="currentColor"/></svg>';
+  const FB_ICON_WARN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 21 19H3L12 3.6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 9v4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="16.2" r="1" fill="currentColor"/></svg>';
+  const FB_ICON_INFO = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="7.7" r="1.1" fill="currentColor"/></svg>';
+  const FB_ICON_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4.2l10-10a2.2 2.2 0 0 0-3.1-3.1l-10 10L4 20z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m13.8 7.2 3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+  function fbDialogSplit(raw) {
+    const text = String(raw == null ? '' : raw).replace(/\r\n/g, '\n');
+    const idx = text.indexOf('\n');
+    if (idx < 0) return { title: text.trim().replace(/[：:]\s*$/, ''), body: '' };
+    return {
+      title: text.slice(0, idx).trim().replace(/[：:]\s*$/, ''),
+      body: text.slice(idx + 1).replace(/^\n+|\n+$/g, ''),
+    };
+  }
+
+  function fbDialogShell(kind, icon, title, subtitle) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'choose-dialog fb-message-dialog';
+    const head = document.createElement('div');
+    head.className = 'choose-head';
+    const ic = document.createElement('span');
+    ic.className = 'choose-icon fb-dialog-icon ' + kind;
+    ic.innerHTML = icon;
+    const titles = document.createElement('div');
+    titles.className = 'choose-titles';
+    const h = document.createElement('h3');
+    h.className = 'choose-title';
+    h.textContent = title;
+    titles.append(h);
+    if (subtitle) {
+      const sub = document.createElement('p');
+      sub.className = 'choose-sub';
+      sub.textContent = subtitle;
+      titles.append(sub);
+    }
+    head.append(ic, titles);
+    dialog.append(head);
+    return dialog;
+  }
+
+  // 统一的打开与收尾逻辑：点击按钮、按 ESC 或原生 close 都能正确结束并只结算一次
+  function fbDialogOpen(dialog, resolve, valueFn) {
+    let settled = false;
+    function finish(ok) {
+      if (settled) return;
+      settled = true;
+      const v = ok ? valueFn() : null;
+      try { dialog.close(ok ? 'ok' : 'cancel'); } catch (e) { /* 已关闭时忽略 */ }
+      dialog.remove();
+      resolve(v);
+    }
+    dialog.addEventListener('cancel', function () { finish(false); });
+    dialog.addEventListener('close', function () {
+      if (settled) return;
+      settled = true;
+      const v = dialog.returnValue === 'ok' ? valueFn() : null;
+      dialog.remove();
+      resolve(v);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    return finish;
+  }
+
+  function fbDialogFoot(buttons) {
+    const foot = document.createElement('div');
+    foot.className = 'choose-foot';
+    buttons.forEach(function (b) { foot.append(b); });
+    return foot;
+  }
+
+  function fbDialogButton(label, cls, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function fbDialogBody(text) {
+    const body = document.createElement('div');
+    body.className = 'fb-dialog-body';
+    body.textContent = text;
+    return body;
+  }
+
+  function uiAlert(message, opts) {
+    opts = opts || {};
+    const raw = String(message == null ? '' : message).replace(/\r\n/g, '\n');
+    const parts = fbDialogSplit(raw);
+    let title = opts.title || '';
+    let bodyText = raw;
+    if (!title) {
+      if (parts.body) { title = parts.title || '提示'; bodyText = parts.body; }
+      else { title = '提示'; }
+    }
+    const danger = opts.kind === 'danger';
+    const dialog = fbDialogShell(danger ? 'danger' : 'info', danger ? FB_ICON_WARN : FB_ICON_INFO, title, '');
+    if (bodyText) dialog.append(fbDialogBody(bodyText));
+    return new Promise(function (resolve) {
+      let finish;
+      const okBtn = fbDialogButton(opts.okText || '知道了', danger ? 'btn danger-solid' : 'btn primary', function () { finish(true); });
+      dialog.append(fbDialogFoot([okBtn]));
+      finish = fbDialogOpen(dialog, resolve, function () { return undefined; });
+      setTimeout(function () { okBtn.focus(); }, 0);
+    });
+  }
+
+  function uiConfirm(message, opts) {
+    opts = opts || {};
+    const raw = String(message == null ? '' : message).replace(/\r\n/g, '\n');
+    const parts = fbDialogSplit(raw);
+    const risk = opts.danger !== undefined ? !!opts.danger : /删除|清空|覆盖|回滚|高风险|移动模式|镜像|移除|撤销|重置/.test(raw);
+    const title = opts.title || parts.title || '请确认';
+    const dialog = fbDialogShell(risk ? 'danger' : 'ask', risk ? FB_ICON_WARN : FB_ICON_ASK, title, opts.subtitle || '');
+    if (parts.body) dialog.append(fbDialogBody(parts.body));
+    return new Promise(function (resolve) {
+      let finish;
+      const cancelBtn = fbDialogButton(opts.cancelText || '取消', 'btn', function () { finish(false); });
+      const okBtn = fbDialogButton(opts.okText || (risk ? '确认执行' : '确认'), risk ? 'btn danger-solid' : 'btn primary', function () { finish(true); });
+      dialog.append(fbDialogFoot([cancelBtn, okBtn]));
+      finish = fbDialogOpen(dialog, resolve, function () { return true; });
+      setTimeout(function () { (risk ? cancelBtn : okBtn).focus(); }, 0);
+    });
+  }
+
+  function uiPrompt(message, defaultValue, opts) {
+    opts = opts || {};
+    const raw = String(message == null ? '' : message).replace(/\r\n/g, '\n');
+    let title = raw.trim().replace(/[：:]\s*$/, '');
+    let subtitle = '';
+    const pm = /^(.*?)（(.+)）$/.exec(title);
+    if (pm) { title = pm[1].trim(); subtitle = pm[2].trim(); }
+    const dialog = fbDialogShell('ask', FB_ICON_EDIT, opts.title || title || '输入', subtitle);
+    const body = document.createElement('div');
+    body.className = 'fb-dialog-body';
+    let input;
+    if (opts.multiline) {
+      input = document.createElement('textarea');
+      input.rows = 4;
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.spellcheck = false;
+    }
+    input.className = 'fb-dialog-input';
+    input.value = defaultValue == null ? '' : String(defaultValue);
+    if (opts.placeholder) input.placeholder = opts.placeholder;
+    body.append(input);
+    dialog.append(body);
+    return new Promise(function (resolve) {
+      let finish;
+      const cancelBtn = fbDialogButton(opts.cancelText || '取消', 'btn', function () { finish(false); });
+      const okBtn = fbDialogButton(opts.okText || '确认', 'btn primary', function () { finish(true); });
+      dialog.append(fbDialogFoot([cancelBtn, okBtn]));
+      finish = fbDialogOpen(dialog, resolve, function () { return input.value; });
+      input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && (!opts.multiline || ev.ctrlKey || ev.metaKey)) {
+          ev.preventDefault();
+          finish(true);
+        }
+      });
+      setTimeout(function () { input.focus(); if (!opts.multiline) input.select(); }, 0);
+    });
+  }
+
+  // 供独立脚本（如 canvas.js）复用同一套弹窗
+  window.FBUI = { alert: uiAlert, confirm: uiConfirm, prompt: uiPrompt };
 
   function readStore(key, def) {
     try {
@@ -296,6 +471,9 @@
   const LASTPATH_KEY = 'filebridge.lastPath.v1';
 
   function connKeyOf(info) {
+    if (info && info.kind && info.kind !== 'ssh') {
+      return info.kind + ':' + (info.url || info.name || info.host || '');
+    }
     return info.user + '@' + info.host + ':' + info.port;
   }
 
@@ -383,10 +561,25 @@
       auth: f.elements.auth.value,
       privateKey: f.elements.privateKey.value,
       remember: remember,
+      repoKind: f.elements.repoKind ? f.elements.repoKind.value : 'ssh',
+      repoName: f.elements.repoName ? f.elements.repoName.value : '',
+      httpUrl: f.elements.httpUrl ? f.elements.httpUrl.value : '',
+      httpUser: f.elements.httpUser ? f.elements.httpUser.value : '',
+      webdavUrl: f.elements.webdavUrl ? f.elements.webdavUrl.value : '',
+      webdavUser: f.elements.webdavUser ? f.elements.webdavUser.value : '',
+      s3Endpoint: f.elements.s3Endpoint ? f.elements.s3Endpoint.value : '',
+      s3Region: f.elements.s3Region ? f.elements.s3Region.value : '',
+      s3Bucket: f.elements.s3Bucket ? f.elements.s3Bucket.value : '',
+      s3AccessKey: f.elements.s3AccessKey ? f.elements.s3AccessKey.value : '',
+      s3Prefix: f.elements.s3Prefix ? f.elements.s3Prefix.value : '',
+      s3PathStyle: f.elements.s3PathStyle ? !!f.elements.s3PathStyle.checked : true,
     };
     if (remember) {
       obj.password = f.elements.password.value;
       obj.passphrase = f.elements.passphrase.value;
+      obj.httpPass = f.elements.httpPass ? f.elements.httpPass.value : '';
+      obj.webdavPass = f.elements.webdavPass ? f.elements.webdavPass.value : '';
+      obj.s3SecretKey = f.elements.s3SecretKey ? f.elements.s3SecretKey.value : '';
     }
     writeStore('filebridge.form.' + side, obj);
   }
@@ -406,7 +599,19 @@
       if (typeof v.password === 'string') f.elements.password.value = v.password;
       if (typeof v.passphrase === 'string') f.elements.passphrase.value = v.passphrase;
     }
+    if (f.elements.repoKind) f.elements.repoKind.value = (v.repoKind === 'http' || v.repoKind === 'webdav' || v.repoKind === 's3') ? v.repoKind : 'ssh';
+    [['repoName','repoName'],['httpUrl','httpUrl'],['httpUser','httpUser'],['webdavUrl','webdavUrl'],['webdavUser','webdavUser'],['s3Endpoint','s3Endpoint'],['s3Region','s3Region'],['s3Bucket','s3Bucket'],['s3AccessKey','s3AccessKey'],['s3Prefix','s3Prefix']].forEach(function (pair) {
+      const el = f.elements[pair[0]];
+      if (el && typeof v[pair[0]] === 'string') el.value = v[pair[0]];
+    });
+    if (f.elements.s3PathStyle) f.elements.s3PathStyle.checked = v.s3PathStyle !== false;
+    if (v.remember === true) {
+      if (f.elements.httpPass && typeof v.httpPass === 'string') f.elements.httpPass.value = v.httpPass;
+      if (f.elements.webdavPass && typeof v.webdavPass === 'string') f.elements.webdavPass.value = v.webdavPass;
+      if (f.elements.s3SecretKey && typeof v.s3SecretKey === 'string') f.elements.s3SecretKey.value = v.s3SecretKey;
+    }
     if (typeof els.syncAuthFields === 'function') els.syncAuthFields();
+    if (typeof els.syncRepoFields === 'function') els.syncRepoFields();
   }
 
   // ---------- 多会话标签与会话恢复 ----------
@@ -443,7 +648,7 @@
           msg = '首次连接该主机，请确认主机密钥指纹：\n主机：' + d.host + ':' + d.port +
             '\n指纹：' + d.fingerprint + '\n\n确认信任并继续连接吗？';
         }
-        if (!window.confirm(msg)) throw err;
+        if (!(await uiConfirm(msg, { okText: '信任并继续' }))) throw err;
         return await api('/api/connect', {
           method: 'POST',
           body: JSON.stringify(Object.assign({}, payload, { trustFingerprint: d.fingerprint })),
@@ -476,6 +681,45 @@
     } catch (e) { /* ignore */ }
   }
 
+  // 从本地保存的表单配置还原非 SSH 仓库的打开参数（仅在勾选“记住密码”时包含口令/密钥）
+  function findSavedRepoCfg(side, info) {
+    const kind = info && info.kind;
+    if (!kind || kind === 'ssh') return null;
+    const v = readStore('filebridge.form.' + side, null);
+    if (!v || typeof v !== 'object' || v.repoKind !== kind) return null;
+    const remember = v.remember === true;
+    const name = String(v.repoName || '').trim();
+    if (kind === 'http' || kind === 'webdav') {
+      const prefix = kind === 'http' ? 'http' : 'webdav';
+      const url = String(v[prefix + 'Url'] || '').trim();
+      if (!url) return null;
+      return {
+        kind: kind,
+        name: name,
+        url: url,
+        username: String(v[prefix + 'User'] || '').trim(),
+        password: remember ? String(v[prefix + 'Pass'] || '') : '',
+      };
+    }
+    if (kind === 's3') {
+      let url = String(v.s3Endpoint || '').trim();
+      if (!url) return null;
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      return {
+        kind: 's3',
+        name: name,
+        url: url,
+        region: String(v.s3Region || '').trim(),
+        bucket: String(v.s3Bucket || '').trim(),
+        accessKey: String(v.s3AccessKey || '').trim(),
+        secretKey: remember ? String(v.s3SecretKey || '') : '',
+        prefix: String(v.s3Prefix || '').trim(),
+        pathStyle: v.s3PathStyle !== false,
+      };
+    }
+    return null;
+  }
+
   async function restoreTabs(side) {
     let stored = null;
     try {
@@ -488,6 +732,8 @@
       for (let i = 0; i < stored.items.length; i++) {
         const it = stored.items[i];
         if (!it || !it.info) continue;
+        const kind = it.info.kind || 'ssh';
+        const isRepo = kind !== 'ssh';
         const homePath = it.home || '/';
         const candidates = [];
         if (it.path) candidates.push(it.path);
@@ -498,7 +744,19 @@
         let home = homePath;
         let info = it.info;
         let data = null;
-        // 1) 优先复用原 SSH 会话（页面刷新但服务未重启时最快）
+        let usedConn = null;
+        let repoCfg = null;
+        let caps = null;
+        let repoKind = kind;
+        let repoName = it.info.name || '';
+        let repoUrl = it.info.url || '';
+        if (isRepo) {
+          repoCfg = (it.conn && it.conn.kind === kind) ? it.conn : findSavedRepoCfg(side, it.info);
+          usedConn = repoCfg;
+        } else {
+          usedConn = it.conn && it.conn.host ? it.conn : null;
+        }
+        // 1) 优先复用原会话（页面刷新但服务未重启时最快，SSH 与各类仓库通用）
         if (sid) {
           for (let c = 0; c < candidates.length && !data; c++) {
             try {
@@ -506,9 +764,47 @@
             } catch (e) { data = null; }
           }
         }
-        // 2) 原会话已失效（例如服务重启）时，用保存的连接信息自动重连并恢复列表
-        let usedConn = it.conn && it.conn.host ? it.conn : null;
-        if (!data) {
+        if (isRepo) {
+          // 2) 仓库会话已失效（例如服务重启）时，用保存的仓库配置重新打开
+          if (!data && repoCfg) {
+            try {
+              const res = await api('/api/repo/open', { method: 'POST', body: JSON.stringify(repoCfg) });
+              sid = res.id;
+              home = res.home || homePath;
+              repoKind = res.kind || kind;
+              repoName = res.name || repoCfg.name || repoName;
+              repoUrl = res.url || repoCfg.url || repoUrl;
+              caps = res.capabilities || null;
+              info = {
+                kind: repoKind, name: repoName, url: repoUrl,
+                user: res.user || it.info.user || '',
+                host: res.host || it.info.host || '',
+                port: res.port || it.info.port || 0,
+              };
+              const tryPaths = candidates.slice();
+              if (tryPaths.indexOf(home) === -1) tryPaths.push(home);
+              for (let c = 0; c < tryPaths.length && !data; c++) {
+                try {
+                  data = await api('/api/list?sid=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(tryPaths[c]));
+                } catch (e) { data = null; }
+              }
+              if (!data) {
+                try { await api('/api/disconnect', { method: 'POST', body: JSON.stringify({ id: sid }) }); } catch (e) { /* ignore */ }
+              }
+            } catch (e) { data = null; }
+          }
+          if (data) {
+            repoKind = data.kind || repoKind;
+            repoName = data.name || repoName;
+            repoUrl = data.url || repoUrl;
+            info = {
+              kind: repoKind, name: repoName, url: repoUrl,
+              user: it.info.user || '', host: it.info.host || '', port: it.info.port || 0,
+            };
+            caps = data.capabilities || caps;
+          }
+        } else if (!data) {
+          // SSH：原会话已失效（例如服务重启）时，用保存的连接信息自动重连并恢复列表
           const creds = usedConn || findSavedCreds(side, it.info);
           if (creds) {
             try {
@@ -548,6 +844,12 @@
         ns.sid = sid;
         ns.home = home;
         ns.info = info;
+        ns.kind = isRepo ? repoKind : 'ssh';
+        ns.repoName = isRepo ? repoName : '';
+        ns.url = isRepo ? repoUrl : '';
+        ns.caps = caps || (isRepo
+          ? { read: true, write: repoKind === 'webdav' || repoKind === 's3', exec: false, desktop: false }
+          : { read: true, write: true, exec: true, desktop: true });
         ns.connKey = connKeyOf(info);
         ns.connected = true;
         ns.path = data.path;
@@ -592,8 +894,9 @@
       tab.className = 'tab' + (idx === state.activeIdx[side] ? ' active' : '');
       const label = document.createElement('span');
       label.className = 'tab-label';
-      label.textContent = sess.connected && sess.info ? (sess.info.host + ':' + sess.info.port) : '未连接';
-      label.title = sess.connected && sess.info ? (sess.info.user + '@' + sess.info.host + ':' + sess.info.port) : '未连接';
+      const nonSSH = sess.connected && sess.info && sess.info.kind && sess.info.kind !== 'ssh';
+      label.textContent = sess.connected && sess.info ? (nonSSH ? (sess.repoName || sess.info.name || '文件仓库') : (sess.info.host + ':' + sess.info.port)) : '未连接';
+      label.title = sess.connected && sess.info ? (nonSSH ? (repoKindName(sess.info.kind) + ' · ' + (sess.repoName || sess.info.name || '')) : (sess.info.user + '@' + sess.info.host + ':' + sess.info.port)) : '未连接';
       tab.appendChild(label);
       if (list.length > 1) {
         const x = document.createElement('span');
@@ -622,9 +925,9 @@
   function syncPaneDom(side) {
     const s = state[side];
     const els = sideEls(side);
-    els.title.textContent = s.connected && s.info ? (s.info.user + '@' + s.info.host + ':' + s.info.port) : '未连接';
-    els.title.classList.toggle('online', !!s.connected);
+    syncPaneHeader(side);
     els.connectForm.classList.toggle('hidden', !!s.connected);
+    if (!s.connected && els.syncRepoFields) els.syncRepoFields();
     els.browser.classList.toggle('hidden', !s.connected);
     els.connectMsg.textContent = '';
     els.filterInput.value = s.filter || '';
@@ -709,6 +1012,60 @@
     } catch (e) { /* ignore */ }
   }
 
+  // ---------- 文件仓库类型与标题 ----------
+  function repoKindName(kind) {
+    if (kind === 'http') return 'HTTP';
+    if (kind === 'webdav') return 'WebDAV';
+    if (kind === 's3') return 'S3';
+    return 'SSH';
+  }
+
+  function syncRepoFields(els) {
+    const form = els.connectForm;
+    if (!form || !form.elements.repoKind) return;
+    const kind = form.elements.repoKind.value || 'ssh';
+    form.querySelectorAll('[data-repo]').forEach(function (el) {
+      el.classList.toggle('hidden', el.dataset.repo !== kind);
+    });
+    form.querySelectorAll('[data-repo-nonssh]').forEach(function (el) {
+      el.classList.toggle('hidden', kind === 'ssh');
+    });
+    form.querySelectorAll('.repo-kind').forEach(function (b) {
+      const on = b.dataset.kind === kind;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (els.connectHeading) els.connectHeading.textContent = kind === 'ssh' ? '添加 SSH 文件仓库' : '添加文件仓库';
+    if (els.connectBtn) els.connectBtn.textContent = kind === 'ssh' ? '连接' : '打开仓库';
+  }
+
+  function syncPaneHeader(side) {
+    const s = state[side];
+    const els = sideEls(side);
+    if (!s.connected || !s.info) {
+      els.title.textContent = '未连接';
+      els.title.classList.remove('online');
+      if (els.repoBadge) els.repoBadge.classList.add('hidden');
+      els.root.classList.remove('repo-readonly', 'repo-nonssh');
+      return;
+    }
+    const kind = s.kind || s.info.kind || 'ssh';
+    els.title.textContent = kind === 'ssh'
+      ? (s.info.user + '@' + s.info.host + ':' + s.info.port)
+      : (s.repoName || s.info.name || '文件仓库');
+    els.title.title = kind === 'ssh' ? els.title.textContent : ((s.info.url || s.url || '') + (s.caps && s.caps.write ? ' · 可读写' : ' · 只读'));
+    els.title.classList.add('online');
+    if (els.repoBadge) {
+      els.repoBadge.classList.remove('hidden', 'kind-ssh', 'kind-http', 'kind-webdav', 'kind-s3');
+      els.repoBadge.classList.add('kind-' + kind);
+      els.repoBadge.textContent = repoKindName(kind);
+      els.repoBadge.title = kind === 'ssh' ? 'SSH 文件仓库' : 'URL 文件仓库';
+    }
+    els.root.classList.toggle('repo-readonly', !(s.caps && s.caps.write));
+    // 非 SSH 文件仓库不支持远程桌面，隐藏“远程桌面”按钮
+    els.root.classList.toggle('repo-nonssh', kind !== 'ssh');
+  }
+
   // ---------- 连接 / 断开 ----------
   function initSide(side) {
     const els = sideEls(side);
@@ -737,6 +1094,24 @@
     authSelect.addEventListener('change', syncAuthFields);
     syncAuthFields();
     els.syncAuthFields = syncAuthFields;
+
+    els.syncRepoFields = function () { syncRepoFields(els); };
+    els.connectForm.querySelectorAll('.repo-kind').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!els.connectForm.elements.repoKind) return;
+        els.connectForm.elements.repoKind.value = btn.dataset.kind || 'ssh';
+        syncRepoFields(els);
+        saveFormState(side);
+      });
+    });
+    ['repoName', 'httpUrl', 'httpUser', 'httpPass', 'webdavUrl', 'webdavUser', 'webdavPass', 's3Endpoint', 's3Region', 's3Bucket', 's3AccessKey', 's3SecretKey', 's3Prefix'].forEach(function (name) {
+      const el = els.connectForm.elements[name];
+      if (el) el.addEventListener('input', function () { saveFormState(side); });
+    });
+    if (els.connectForm.elements.s3PathStyle) {
+      els.connectForm.elements.s3PathStyle.addEventListener('change', function () { saveFormState(side); });
+    }
+    syncRepoFields(els);
 
     // 记住连接表单信息（勾选“记住密码/记住口令”时才保存密码与私钥口令），刷新页面后自动回填
     ['host', 'port', 'user'].forEach(function (name) {
@@ -806,7 +1181,7 @@
     els.mkdir.addEventListener('click', async function () {
       const s = state[side];
       if (!s.connected) return;
-      const name = window.prompt('请输入新目录名称：');
+      const name = await uiPrompt('请输入新目录名称：');
       if (name === null) return;
       const dirName = name.trim();
       if (!dirName || dirName.indexOf('/') !== -1 || dirName === '.' || dirName === '..') {
@@ -918,13 +1293,13 @@
       else form.elements.password.focus();
     });
 
-    els.favDelete.addEventListener('click', function () {
+    els.favDelete.addEventListener('click', async function () {
       const idx = els.favSelect.value;
       if (idx === '') { toast('请先在下拉框中选择要删除的收藏'); return; }
       const list = loadFavs();
       const f = list[parseInt(idx, 10)];
       if (!f) return;
-      if (!window.confirm('删除收藏 ' + f.user + '@' + f.host + ':' + f.port + ' ？')) return;
+      if (!(await uiConfirm('删除收藏 ' + f.user + '@' + f.host + ':' + f.port + ' ？'))) return;
       list.splice(parseInt(idx, 10), 1);
       saveFavs(list);
       renderFavSelects();
@@ -939,11 +1314,11 @@
       if (b) loadList(side, b.path);
     });
 
-    els.bookmarkAdd.addEventListener('click', function () {
+    els.bookmarkAdd.addEventListener('click', async function () {
       const s = state[side];
       if (!s.connected) return;
       const def = s.path === s.home ? '~' : basename(s.path);
-      const name = window.prompt('书签名称：', def);
+      const name = await uiPrompt('书签名称：', def);
       if (name === null) return;
       const nm = name.trim() || def;
       const list = getBookmarks(s.connKey).filter(function (b) { return b.path !== s.path; });
@@ -953,7 +1328,7 @@
       toast('已加入书签：' + nm);
     });
 
-    els.bookmarkDel.addEventListener('click', function () {
+    els.bookmarkDel.addEventListener('click', async function () {
       const s = state[side];
       if (!s.connected) return;
       const idx = els.bookmarkSelect.value;
@@ -961,7 +1336,7 @@
       const list = getBookmarks(s.connKey);
       const b = list[parseInt(idx, 10)];
       if (!b) return;
-      if (!window.confirm('删除书签「' + b.name + '」？')) return;
+      if (!(await uiConfirm('删除书签「' + b.name + '」？'))) return;
       list.splice(parseInt(idx, 10), 1);
       saveBookmarks(s.connKey, list);
       renderBookmarks(side);
@@ -969,10 +1344,78 @@
     });
   }
 
+  async function connectRepo(side, kind) {
+    const s = state[side];
+    const els = sideEls(side);
+    const form = els.connectForm;
+    const payload = {
+      kind: kind,
+      name: form.elements.repoName ? form.elements.repoName.value.trim() : '',
+    };
+    if (kind === 'http' || kind === 'webdav') {
+      const prefix = kind === 'http' ? 'http' : 'webdav';
+      payload.url = (form.elements[prefix + 'Url'].value || '').trim();
+      payload.username = (form.elements[prefix + 'User'].value || '').trim();
+      payload.password = form.elements[prefix + 'Pass'].value || '';
+      if (!payload.url) { setConnectMsg(els, kind === 'http' ? '请填写 URL 链接' : '请填写 WebDAV 地址'); return; }
+      if (!/^https?:\/\//i.test(payload.url)) { setConnectMsg(els, '地址需以 http:// 或 https:// 开头'); return; }
+    } else if (kind === 's3') {
+      payload.url = (form.elements.s3Endpoint.value || '').trim();
+      payload.region = (form.elements.s3Region.value || '').trim();
+      payload.bucket = (form.elements.s3Bucket.value || '').trim();
+      payload.accessKey = (form.elements.s3AccessKey.value || '').trim();
+      payload.secretKey = form.elements.s3SecretKey.value || '';
+      payload.prefix = (form.elements.s3Prefix.value || '').trim();
+      payload.pathStyle = !!(form.elements.s3PathStyle && form.elements.s3PathStyle.checked);
+      if (!payload.url) { setConnectMsg(els, '请填写 S3 Endpoint'); return; }
+      if (!/^https?:\/\//i.test(payload.url)) payload.url = 'https://' + payload.url;
+      if (!payload.bucket) { setConnectMsg(els, '请填写 Bucket'); return; }
+      if (!payload.accessKey || !payload.secretKey) { setConnectMsg(els, '请填写 Access Key 与 Secret Key'); return; }
+    }
+    setConnectMsg(els, '打开仓库中…');
+    els.connectBtn.disabled = true;
+    try {
+      const data = await api('/api/repo/open', { method: 'POST', body: JSON.stringify(payload) });
+      s.sid = data.id;
+      s.home = data.home || '/';
+      s.path = s.home;
+      s.parent = '';
+      s.entries = [];
+      s.selected = new Set();
+      s.connected = true;
+      s.kind = data.kind || kind;
+      s.repoName = data.name || payload.name || '';
+      s.url = data.url || payload.url || '';
+      s.caps = data.capabilities || { read: true, write: kind !== 'http', exec: false, desktop: false };
+      s.info = { kind: s.kind, name: s.repoName, user: data.user || '', host: data.host || '', port: data.port || 0, url: s.url };
+      s.connKey = connKeyOf(s.info);
+      // 保存打开参数，页面刷新或服务重启后可自动恢复该仓库标签
+      s.conn = payload;
+      els.connectForm.classList.add('hidden');
+      els.browser.classList.remove('hidden');
+      els.connectMsg.textContent = '';
+      syncPaneHeader(side);
+      saveFormState(side);
+      saveTabs(side);
+      await loadList(side, s.home);
+      renderTabBar(side);
+      updateTransferBar();
+    } catch (err) {
+      setConnectMsg(els, err.message);
+    } finally {
+      els.connectBtn.disabled = false;
+    }
+  }
+
   async function connectSide(side) {
     const s = state[side];
     const els = sideEls(side);
     const form = els.connectForm;
+    const kind = form.elements.repoKind ? form.elements.repoKind.value : 'ssh';
+    if (kind !== 'ssh') {
+      await connectRepo(side, kind);
+      return;
+    }
     const host = form.elements.host.value.trim();
     const port = parseInt(form.elements.port.value || '22', 10);
     const user = form.elements.user.value.trim();
@@ -1012,7 +1455,7 @@
             msg = '首次连接该主机，请确认主机密钥指纹：\n主机：' + d.host + ':' + d.port +
               '\n指纹：' + d.fingerprint + '\n\n确认信任并继续连接吗？';
           }
-          if (!window.confirm(msg)) {
+          if (!(await uiConfirm(msg, { okText: '信任并继续' }))) {
             throw new Error('已取消连接（未信任主机指纹）');
           }
           data = await api('/api/connect', {
@@ -1030,7 +1473,11 @@
       s.entries = [];
       s.selected = new Set();
       s.connected = true;
-      s.info = { user: data.user, host: data.host, port: data.port };
+      s.kind = 'ssh';
+      s.repoName = data.name || (data.user + '@' + data.host + ':' + data.port);
+      s.url = '';
+      s.caps = data.capabilities || { read: true, write: true, exec: true, desktop: true };
+      s.info = { kind: 'ssh', user: data.user, host: data.host, port: data.port };
       s.connKey = connKeyOf(s.info);
       s.conn = {
         host: data.host,
@@ -1041,8 +1488,7 @@
         privateKey: auth === 'key' ? basePayload.privateKey : '',
         passphrase: auth === 'key' ? basePayload.passphrase : '',
       };
-      els.title.textContent = data.user + '@' + data.host + ':' + data.port;
-      els.title.classList.add('online');
+      syncPaneHeader(side);
       form.classList.add('hidden');
       els.browser.classList.remove('hidden');
       els.connectMsg.textContent = '';
@@ -1127,6 +1573,10 @@
       s.path = data.path;
       s.parent = data.parent;
       s.entries = data.entries;
+      if (data.kind) s.kind = data.kind;
+      if (data.name) s.repoName = data.name;
+      if (data.capabilities) s.caps = data.capabilities;
+      syncPaneHeader(side);
       // 只保留仍然存在的勾选项
       const existsSet = new Set(s.entries.map(function (e) { return e.path; }));
       const nextSel = new Set();
@@ -1361,18 +1811,24 @@
     const locked = state.uploading || queueBusy();
     const hasSel = s.selected.size > 0;
     const single = s.selected.size === 1;
-    els.renameBtn.disabled = locked || !s.connected || !single;
+    const caps = s.caps || { read: true, write: s.kind === 'ssh' || !s.kind, exec: true };
+    const writable = !!s.connected && caps.write !== false;
+    const isSSH = !s.kind || s.kind === 'ssh';
+    els.renameBtn.disabled = locked || !writable || !single;
     const suggestName = single && selectedEntries(side)[0]?.isDir === false;
-    els.aiRenameShortcut.disabled = locked || !s.connected || !hasSel;
+    els.aiRenameShortcut.disabled = locked || !writable || !hasSel;
     els.aiRenameShortcut.dataset.ai = suggestName ? 'Name' : 'Rename';
     els.aiRenameShortcut.textContent = suggestName ? 'AI 起名' : single ? 'AI 改名' : 'AI 批量改名';
-    els.deleteBtn.disabled = locked || !s.connected || !hasSel;
-    els.cmdBtn.disabled = !s.connected;
-    els.touchBtn.disabled = !s.connected;
-    els.chmodBtn.disabled = locked || !s.connected || !single;
-    els.compressBtn.disabled = locked || !s.connected || !hasSel;
-    els.extractBtn.disabled = locked || !s.connected || !single;
+    els.deleteBtn.disabled = locked || !writable || !hasSel;
+    els.cmdBtn.disabled = !s.connected || !isSSH || caps.exec === false;
+    els.cmdBtn.title = (!isSSH || caps.exec === false) ? '仅 SSH 文件仓库支持执行命令' : '打开终端 / 执行命令';
+    els.touchBtn.disabled = !writable;
+    els.chmodBtn.disabled = locked || !writable || !single || !isSSH;
+    els.compressBtn.disabled = locked || !writable || !hasSel || !isSSH;
+    els.extractBtn.disabled = locked || !writable || !single || !isSSH;
     els.duBtn.disabled = !s.connected || !hasSel;
+    if (els.mkdir) els.mkdir.disabled = locked || !writable;
+    if (els.upload) els.upload.disabled = locked || !writable;
   }
 
   function queueBusy() {
@@ -1385,8 +1841,10 @@
     if (!g) return;
     const a = state.A;
     const b = state.B;
-    const canAB = !state.uploading && a.connected && b.connected && a.selected.size > 0;
-    const canBA = !state.uploading && a.connected && b.connected && b.selected.size > 0;
+    const aWrite = a.connected && !!(a.caps ? a.caps.write : true);
+    const bWrite = b.connected && !!(b.caps ? b.caps.write : true);
+    const canAB = !state.uploading && a.connected && b.connected && bWrite && a.selected.size > 0;
+    const canBA = !state.uploading && a.connected && b.connected && aWrite && b.selected.size > 0;
     g.btnAB.disabled = !canAB;
     g.btnBA.disabled = !canBA;
   }
@@ -1405,6 +1863,8 @@
     const compress = g.optCompress.checked;
     const mirror = g.optMirror && g.optMirror.checked;
     const locked = state.uploading;
+    const hasNonSSH = (state.A.connected && state.A.kind && state.A.kind !== 'ssh') || (state.B.connected && state.B.kind && state.B.kind !== 'ssh');
+    if (hasNonSSH && g.optCompress.checked) g.optCompress.checked = false;
     const warnings = [];
     if (g.optMove.checked) warnings.push('移动：成功后删除源文件');
     if (mirror) warnings.push('镜像：清理目标端多余文件');
@@ -1414,7 +1874,7 @@
     g.optResume.disabled = locked || compress;
     g.optVerify.disabled = locked || compress;
     g.optIncremental.disabled = locked;
-    g.optCompress.disabled = locked;
+    g.optCompress.disabled = locked || hasNonSSH;
     g.optMove.disabled = locked;
     g.optMirror.disabled = locked;
     g.limitKbps.disabled = locked;
@@ -2066,7 +2526,7 @@
     if (s.selected.size !== 1) { toast('请只选中一个项目再重命名'); return; }
     const p = Array.from(s.selected)[0];
     const oldName = basename(p);
-    const input = window.prompt('新的名称：', oldName);
+    const input = await uiPrompt('新的名称：', oldName);
     if (input === null) return;
     const newName = input.trim();
     if (!newName || newName === oldName) return;
@@ -2090,7 +2550,7 @@
     const paths = Array.from(s.selected);
     if (!paths.length) return;
     const tip = '确定删除选中的 ' + paths.length + ' 项吗？\n文件和目录将移入回收站，可在“回收站与版本”中恢复。';
-    if (!window.confirm(tip)) return;
+    if (!(await uiConfirm(tip))) return;
     try {
       const res = await api('/api/delete', {
         method: 'POST',
@@ -2472,7 +2932,7 @@
   async function touchFile(side) {
     const s = state[side];
     if (!s.connected) return;
-    const name = window.prompt('新建文件名：', 'newfile.txt');
+    const name = await uiPrompt('新建文件名：', 'newfile.txt');
     if (name === null) return;
     const nm = name.trim();
     if (!nm || nm.indexOf('/') !== -1 || nm === '.' || nm === '..') { toast('文件名不合法'); return; }
@@ -2488,7 +2948,7 @@
     const entries = selectedEntries(side);
     if (entries.length !== 1) { toast('请只选中一个项目再修改权限'); return; }
     const e = entries[0];
-    const input = window.prompt('权限（八进制，如 644、755、600）：', e.perm || '644');
+    const input = await uiPrompt('权限（八进制，如 644、755、600）：', e.perm || '644');
     if (input === null) return;
     const mode = input.trim();
     if (!mode) return;
@@ -2504,7 +2964,7 @@
     const entries = selectedEntries(side);
     if (!entries.length) { toast('请先勾选要压缩的项目'); return; }
     const def = entries.length === 1 ? entries[0].name + '.zip' : 'archive.zip';
-    const input = window.prompt('压缩包文件名（.zip 或 .tar.gz）：', def);
+    const input = await uiPrompt('压缩包文件名（.zip 或 .tar.gz）：', def);
     if (input === null) return;
     let name = input.trim();
     if (!name || name.indexOf('/') !== -1 || name === '.' || name === '..') { toast('压缩包名称不合法'); return; }
@@ -2789,7 +3249,7 @@
     if (!s || !s.connected) { toast('连接已断开'); return; }
     const danger = checkDangerousCommand(cmd);
     if (danger) {
-      if (!window.confirm('检测到高风险命令（' + danger + '）：\n' + cmd + '\n\n确定仍要执行吗？')) {
+      if (!(await uiConfirm('检测到高风险命令（' + danger + '）：\n' + cmd + '\n\n确定仍要执行吗？'))) {
         g.term.termOutput.textContent = '已取消执行高风险命令：\n$ ' + cmd;
         return;
       }
@@ -3229,7 +3689,7 @@
       const risky = [];
       if (p.mirror) risky.push('镜像同步会删除目标端多余的文件/目录');
       if (p.move) risky.push('移动模式会在成功后删除源文件');
-      if (!window.confirm('计划包含高风险操作：\n· ' + risky.join('\n· ') + '\n\n确认执行吗？')) return;
+      if (!(await uiConfirm('计划包含高风险操作：\n· ' + risky.join('\n· ') + '\n\n确认执行吗？'))) return;
     }
     try {
       const data = await api('/api/transfer', {
@@ -3346,7 +3806,7 @@
     if (state.uploading || queueBusy()) { toast('当前有任务进行中，请等待后再提交'); return; }
     const msg = '镜像同步：把' + sideName(dstSide) + '当前目录 ' + dst.path +
       '\n同步为与' + sideName(srcSide) + '目录 ' + src.path + ' 一致。\n目标端多余的文件/目录会被删除，同名项强制覆盖。\n\n确定提交镜像同步任务吗？';
-    if (!window.confirm(msg)) return;
+    if (!(await uiConfirm(msg))) return;
     try {
       const data = await api('/api/transfer', {
         method: 'POST',
@@ -3520,7 +3980,7 @@
         return;
       }
     }
-    if (!window.confirm('将按预览重命名 ' + rp.renames.length + ' 个项目，是否继续？')) return;
+    if (!(await uiConfirm('将按预览重命名 ' + rp.renames.length + ' 个项目，是否继续？'))) return;
     g.ai.aiRenameApply.disabled = true;
     g.ai.aiRenameStatus.textContent = '正在应用重命名…';
     let ok = 0;
@@ -3724,7 +4184,7 @@
     const side = state.termSide;
     const s = state[side];
     if (!s || !s.connected) { toast('连接已断开'); return; }
-    const desc = window.prompt('用自然语言描述想执行的操作（例如：查看磁盘占用最大的 10 个目录）：', '');
+    const desc = await uiPrompt('用自然语言描述想执行的操作（例如：查看磁盘占用最大的 10 个目录）：', '', { multiline: true, placeholder: '例如：查看 /var/log 下最近修改的大文件' });
     if (desc === null) return;
     const d = desc.trim();
     if (!d) return;
@@ -4105,7 +4565,7 @@
   }
 
   async function clearSharedClip() {
-    if (!window.confirm('确定清空共享剪贴板内容吗？')) return;
+    if (!(await uiConfirm('确定清空共享剪贴板内容吗？'))) return;
     try {
       await api('/api/clipboard', { method: 'DELETE' });
       g.clip.clipText.value = '';
@@ -4334,7 +4794,7 @@
       const risky = [];
       if (tr.mirror) risky.push('镜像同步会删除目标端多余的文件/目录');
       if (tr.move) risky.push('移动模式会在成功后删除源文件');
-      if (!window.confirm('工作流包含高风险操作：\n· ' + risky.join('\n· ') + '\n\n确认执行吗？')) return;
+      if (!(await uiConfirm('工作流包含高风险操作：\n· ' + risky.join('\n· ') + '\n\n确认执行吗？'))) return;
     }
     let mkdirDone = false;
     try {
@@ -4542,7 +5002,7 @@
     if (!s.connected) { toast('连接已断开'); return; }
     if (plan.dir !== s.path) { g.ai.aiOrgStatus.textContent = '目录已变化，请重新生成整理方案'; return; }
     const total = plan.groups.reduce(function (a, gp) { return a + gp.files.length; }, 0);
-    if (!window.confirm('将在 ' + plan.dir + ' 下创建 ' + plan.groups.length + ' 个子目录并移动 ' + total + ' 个文件，确定应用吗？')) return;
+    if (!(await uiConfirm('将在 ' + plan.dir + ' 下创建 ' + plan.groups.length + ' 个子目录并移动 ' + total + ' 个文件，确定应用吗？'))) return;
     g.ai.aiOrgApply.disabled = true;
     g.ai.aiOrgBtn.disabled = true;
     g.ai.aiOrgStatus.textContent = '正在应用整理…';
@@ -4842,7 +5302,7 @@
   async function applyAIName(plan, newName, btn) {
     const s = state[plan.side];
     if (!s.connected) { toast('连接已断开'); return; }
-    if (!window.confirm('将「' + plan.orig + '」重命名为「' + newName + '」？')) return;
+    if (!(await uiConfirm('将「' + plan.orig + '」重命名为「' + newName + '」？'))) return;
     btn.disabled = true;
     btn.textContent = '应用…';
     try {
@@ -4982,33 +5442,129 @@ function initProtect() {
   function choose(title, rows, type) {
     return new Promise(resolve => {
       const dialog = document.createElement('dialog');
+      dialog.className = 'choose-dialog';
+      // 标题末尾的括号内容拆成副标题，层次更清晰
+      let mainTitle = title;
+      let subTitle = '';
+      const tm = /^([\s\S]+?)（([^（）]+)）$/.exec(title);
+      if (tm) { mainTitle = tm[1]; subTitle = tm[2]; }
+      const head = document.createElement('div');
+      head.className = 'choose-head';
+      const icon = document.createElement('span');
+      icon.className = 'choose-icon';
+      icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5 12 12l8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+      const titles = document.createElement('div');
+      titles.className = 'choose-titles';
       const heading = document.createElement('h3');
-      heading.textContent = title;
+      heading.className = 'choose-title';
+      heading.textContent = mainTitle;
+      titles.append(heading);
+      if (subTitle) {
+        const sub = document.createElement('p');
+        sub.className = 'choose-sub';
+        sub.textContent = subTitle;
+        titles.append(sub);
+      }
+      head.append(icon, titles);
+
       const list = document.createElement('div');
-      list.style.cssText = 'max-height:60vh;max-width:75vw;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere';
+      list.className = 'choose-list';
+      const itemLabels = [];
       for (const [value, text] of rows) {
         const label = document.createElement('label');
-        label.style.display = 'block';
+        label.className = 'choose-item';
+        let input = null;
         if (type) {
-          const input = document.createElement('input');
+          input = document.createElement('input');
           Object.assign(input, {type, name:'item', value});
           label.append(input);
         }
-        label.append(document.createTextNode(text));
+        const textEl = document.createElement('span');
+        textEl.className = 'choose-text';
+        // 文件路径拆成“目录前缀 + 文件名”，长路径也能一眼看清文件名
+        if (type === 'checkbox') {
+          const idx = text.lastIndexOf('/');
+          if (idx > 0 && idx < text.length - 1) {
+            const dir = document.createElement('span');
+            dir.className = 'choose-path';
+            dir.textContent = text.slice(0, idx + 1);
+            const base = document.createElement('span');
+            base.className = 'choose-name';
+            base.textContent = text.slice(idx + 1);
+            textEl.append(dir, base);
+          } else {
+            textEl.textContent = text;
+          }
+        } else {
+          textEl.textContent = text;
+        }
+        textEl.title = text;
+        label.append(textEl);
         list.append(label);
+        itemLabels.push([label, input]);
       }
-      dialog.append(heading, list);
-      for (const text of ['取消','确认']) {
-        const btn = document.createElement('button');
-        btn.textContent = text;
-        btn.onclick = () => dialog.close(text);
-        dialog.append(btn);
+
+      // 多选工具栏：全选 / 取消全选 + 已选计数；未选中时禁用确认
+      let toolbar = null, countEl = null, selectAllBtn = null;
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn primary';
+      confirmBtn.textContent = '确认';
+      function refreshCount() {
+        if (!type) return;
+        const total = list.querySelectorAll('input').length;
+        const checked = list.querySelectorAll('input:checked').length;
+        itemLabels.forEach(function (pair) {
+          if (pair[1]) pair[0].classList.toggle('checked', pair[1].checked);
+        });
+        if (countEl) countEl.textContent = '已选 ' + checked + ' / ' + total;
+        if (type === 'checkbox') confirmBtn.disabled = checked === 0;
+        if (selectAllBtn) selectAllBtn.textContent = (total > 0 && checked === total) ? '取消全选' : '全选';
       }
-      dialog.onclose = () => {
-        const values = Array.from(list.querySelectorAll(':checked'), el => el.value);
+      if (type === 'checkbox') {
+        toolbar = document.createElement('div');
+        toolbar.className = 'choose-toolbar';
+        selectAllBtn = document.createElement('button');
+        selectAllBtn.type = 'button';
+        selectAllBtn.className = 'btn small';
+        selectAllBtn.textContent = '全选';
+        selectAllBtn.addEventListener('click', function () {
+          const inputs = list.querySelectorAll('input');
+          const allChecked = inputs.length > 0 && Array.from(inputs).every(function (i) { return i.checked; });
+          inputs.forEach(function (i) { i.checked = !allChecked; });
+          refreshCount();
+        });
+        countEl = document.createElement('span');
+        countEl.className = 'choose-count muted';
+        toolbar.append(selectAllBtn, countEl);
+        list.addEventListener('change', refreshCount);
+      }
+
+      const foot = document.createElement('div');
+      foot.className = 'choose-foot';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = '取消';
+      let settled = false;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        const values = Array.from(list.querySelectorAll(':checked'), function (el) { return el.value; });
+        try { dialog.close(ok ? '确认' : '取消'); } catch (e) { /* 已关闭时忽略 */ }
         dialog.remove();
-        resolve(dialog.returnValue === '确认' ? values : null);
-      };
+        resolve(ok ? values : null);
+      }
+      cancelBtn.addEventListener('click', function () { finish(false); });
+      confirmBtn.addEventListener('click', function () { finish(true); });
+      dialog.addEventListener('cancel', function () { finish(false); });
+      dialog.addEventListener('close', function () { finish(dialog.returnValue === '确认'); });
+      foot.append(cancelBtn, confirmBtn);
+
+      if (toolbar) dialog.append(head, toolbar, list, foot);
+      else dialog.append(head, list, foot);
+      refreshCount();
+
       document.body.append(dialog);
       dialog.showModal();
     });
@@ -5296,7 +5852,7 @@ function initIntel() {
     const b = el(parent, 'button', label); b.type = 'button'; b.className = 'intel-btn';
     b.onclick = async () => {
       b.disabled = true;
-      try { await fn(); } catch (e) { window.alert(e.message); } finally { b.disabled = false; }
+      try { await fn(); } catch (e) { await uiAlert(e.message, { kind: 'danger' }); } finally { b.disabled = false; }
     }; return b;
   }
   function panel(title) {
@@ -5392,7 +5948,7 @@ function initIntel() {
     ];
     q.oninput = () => { list.replaceChildren(); for (const [name,re,fn] of routes) if (!q.value || re.test(q.value)) button(list,name,()=>{d.close();return fn();}); if (!list.childNodes.length) el(list,'p','未匹配，请换个关键词'); }; q.oninput(); q.focus();
   }
-  document.addEventListener('keydown',e=>{if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {e.preventDefault(); if (!e.repeat && !document.querySelector('.intel-panel')) route();}},true);
+  document.addEventListener('keydown',e=>{if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {e.preventDefault(); if (e.repeat) return; if (window.FBHeroPalette) { window.FBHeroPalette(); return; } if (!document.querySelector('.intel-panel')) route();}},true);
   const navBtn = button(document.createDocumentFragment(),'快捷导航  Ctrl+K',route);
   navBtn.addEventListener('click', () => { const m = navBtn.closest('details'); if (m) m.open = false; });
   const navHost = document.querySelector('.dk-view-nav');
@@ -5437,7 +5993,7 @@ function initIntel() {
     const span = document.createElement('span'); span.className = 'viewer-tool-desc'; span.textContent = desc; b.append(span);
     b.onclick = async () => {
       group.menu.open = false; b.disabled = true;
-      try { await fn(); } catch (e) { window.alert(e.message); } finally { b.disabled = false; }
+      try { await fn(); } catch (e) { await uiAlert(e.message, { kind: 'danger' }); } finally { b.disabled = false; }
     };
     group.panel.append(b);
     return { btn: b, label: strong, desc: span };
@@ -6007,9 +6563,9 @@ function initOps() {
       refreshTargetListing();
     };
     dirInput.onchange = function () { refreshTargetListing(); };
-    clearBtn.onclick = function () {
+    clearBtn.onclick = async function () {
       if (!items.length) return;
-      if (!window.confirm('确定清空传输篮中的 ' + items.length + ' 项吗？')) return;
+      if (!(await uiConfirm('确定清空传输篮中的 ' + items.length + ' 项吗？'))) return;
       items = [];
       flowBasketSave(items);
       renderRows();
@@ -6127,10 +6683,10 @@ function initOps() {
       panel.innerHTML = '';
       const saveBtn = flowEl(panel, 'button', 'btn small', '保存当前左右目录为配对');
       saveBtn.type = 'button';
-      saveBtn.onclick = function () {
+      saveBtn.onclick = async function () {
         if (!state.A.connected || !state.B.connected) { toast('请先连接左右两侧'); return; }
         const list = readStore(FLOW_PAIRS_KEY, []);
-        const name = window.prompt('给这对目录起个名字（例如：测试环境发布）', '配对 ' + (list.length + 1));
+        const name = await uiPrompt('给这对目录起个名字（例如：测试环境发布）', '配对 ' + (list.length + 1));
         if (name === null) return;
         const nm = name.trim();
         if (!nm) { toast('名称不能为空'); return; }
@@ -6219,8 +6775,7 @@ function initOps() {
   function flowOpenRehearsal(payload, report) {
     return new Promise(function (resolve) {
       if (!report || typeof report !== 'object' || !Array.isArray(report.groups)) {
-        const ok = window.confirm('传输预检：\n' + String(report || '') + '\n\n确认继续？');
-        resolve(ok ? payload : null);
+        uiConfirm('传输预检：\n' + String(report || '') + '\n\n确认继续？').then(function (ok) { resolve(ok ? payload : null); });
         return;
       }
       const d = document.createElement('dialog');
@@ -6484,7 +7039,7 @@ function initOps() {
         const res = await api('/api/undo', { method: 'POST', body: JSON.stringify({ action: 'apply', jobId: rec.id, sid: sid, ids: ids }) });
         const failed = (res.results || []).filter(function (x) { return !x.ok; });
         toast('已撤销 ' + res.done + ' 项' + (failed.length ? '，' + failed.length + ' 项失败' : '') + (res.remaining ? '，剩余 ' + res.remaining + ' 项可再次撤销' : ''));
-        if (failed.length) window.alert('以下项目撤销失败：\n' + failed.map(function (x) { return x.dst + '：' + x.message; }).join('\n'));
+        if (failed.length) await uiAlert('以下项目撤销失败：\n' + failed.map(function (x) { return x.dst + '：' + x.message; }).join('\n'), { kind: 'danger' });
         flowCloseDialog(d);
         ['A', 'B'].forEach(function (k) {
           if (state[k].connected && state[k].info && connKeyOf(state[k].info) === rec.dstLabel) loadList(k, state[k].path);
@@ -6624,7 +7179,7 @@ function initOps() {
       const picked = rows.filter(function (r) { return r.cb.checked && !r.cb.disabled && r.a && r.a.id; });
       if (!picked.length) return;
       const names = picked.map(function (r) { return r.p; });
-      if (!window.confirm('将把选中的 ' + picked.length + ' 个文件恢复为 A 时刻的版本（当前文件会先自动备份）：\n' + names.slice(0, 8).join('\n') + (names.length > 8 ? '\n…' : ''))) return;
+      if (!(await uiConfirm('将把选中的 ' + picked.length + ' 个文件恢复为 A 时刻的版本（当前文件会先自动备份）：\n' + names.slice(0, 8).join('\n') + (names.length > 8 ? '\n…' : '')))) return;
       restoreBtn.disabled = true;
       let ok = 0;
       const errs = [];
@@ -6635,7 +7190,7 @@ function initOps() {
         } catch (err) { errs.push(picked[i].p + '：' + err.message); }
       }
       toast('已恢复 ' + ok + ' 个文件' + (errs.length ? '，' + errs.length + ' 个失败' : ''));
-      if (errs.length) window.alert('以下文件恢复失败：\n' + errs.join('\n'));
+      if (errs.length) await uiAlert('以下文件恢复失败：\n' + errs.join('\n'), { kind: 'danger' });
       flowCloseDialog(d);
       if (state[side].sid === s.sid) loadList(side, state[side].path);
     };
@@ -6775,7 +7330,7 @@ function initOps() {
       g.taskDrawer.classList.add('hidden');
     });
     g.btnClearHistory.addEventListener('click', async function () {
-      if (!window.confirm('确定清空全部传输历史吗？')) return;
+      if (!(await uiConfirm('确定清空全部传输历史吗？'))) return;
       try {
         await api('/api/history', { method: 'DELETE' });
         state.historyItems = [];
@@ -6965,7 +7520,7 @@ function initOps() {
     g.btnAuditRefresh.addEventListener('click', loadAudit);
     g.auditAction.addEventListener('change', loadAudit);
     g.btnAuditClear.addEventListener('click', async function () {
-      if (!window.confirm('确定清空全部操作审计记录吗？')) return;
+      if (!(await uiConfirm('确定清空全部操作审计记录吗？'))) return;
       try {
         await api('/api/audit', { method: 'DELETE' });
         state.auditItems = [];
@@ -7123,6 +7678,58 @@ function initOps() {
       });
     });
     return out;
+  };
+
+
+  // 侠客百宝袋：向扩展模块暴露最小操作接口
+  window.FBHero = {
+    getPanes: function () {
+      return ['A', 'B'].map(function (side) {
+        const s = state[side] || {};
+        return {
+          side: side,
+          connected: !!s.connected,
+          sid: s.sid || '',
+          path: s.path || '',
+          label: s.repoName || (s.info ? ((s.info.user || '') + '@' + (s.info.host || '')) : ''),
+          entries: (s.entries || []).map(function (e) {
+            return { name: e.name, path: e.path, isDir: !!e.isDir, size: e.size || 0, mtime: e.mtime || 0 };
+          }),
+          selected: Array.from(s.selected || []),
+        };
+      });
+    },
+    getSessions: function () { return window.FBCanvasSessions ? window.FBCanvasSessions() : []; },
+    currentSide: function () { return state.activeSide || 'A'; },
+    selectPaths: function (side, paths) {
+      if (!state[side]) return;
+      state[side].selected = new Set(paths || []);
+      renderSide(side);
+      updateTransferBar();
+    },
+    openEntry: function (side, p, isDir) {
+      const s = state[side];
+      if (!s || !s.connected) { toast('请先连接对应面板'); return; }
+      if (isDir) { loadList(side, p); return; }
+      const e = (s.entries || []).find(function (x) { return x.path === p; });
+      if (e) openViewer(side, e);
+    },
+    startTransfer: function (from, to) { return startTransfer(from, to); },
+    rerunHistory: function (rec, failedOnly) { return rerunHistory(rec, failedOnly); },
+    refreshPane: function (side) {
+      const s = state[side];
+      if (s && s.connected) return loadList(side, s.path);
+    },
+    openTasks: function (view) {
+      if (!g) return;
+      g.taskDrawer.classList.remove('hidden');
+      if (view) setTaskView(view);
+    },
+    navigate: function (side, p) { return loadList(side, p); },
+    toast: toast,
+    api: api,
+    getHistory: function () { return state.historyItems || []; },
+    triggerPoll: function () { if (typeof triggerQueuePoll === 'function') triggerQueuePoll(); },
   };
 
   document.addEventListener('DOMContentLoaded', init);

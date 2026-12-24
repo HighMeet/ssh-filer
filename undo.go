@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pkg/sftp"
 )
 
 // UndoItem 记录一次传输对目标端产生的单个变更，用于任务级撤销。
@@ -190,7 +189,7 @@ func sameFileState(fi os.FileInfo, size, modTime int64) bool {
 	return d >= -2 && d <= 2
 }
 
-func vaultEntryExists(c *sftp.Client, id string) bool {
+func vaultEntryExists(c repoFS, id string) bool {
 	if id == "" || strings.ContainsAny(id, "/\\") {
 		return false
 	}
@@ -203,7 +202,7 @@ func vaultEntryExists(c *sftp.Client, id string) bool {
 }
 
 // restoreVaultEntry 把备份/回收条目恢复到原路径：先备份路径上现有内容，再原子改回。
-func restoreVaultEntry(c *sftp.Client, id, dst string) error {
+func restoreVaultEntry(c repoFS, id, dst string) error {
 	v, err := vaultLocation(c)
 	if err != nil {
 		return err
@@ -290,7 +289,7 @@ func undoPreview(q undoRequest) (any, error) {
 	if rec.DstLabel != "" && rec.DstLabel != label {
 		return nil, fmt.Errorf("当前连接（%s）不是该任务的目标机（%s），请连接目标机后重试", label, rec.DstLabel)
 	}
-	c := s.sftpClient
+	c := s.files()
 	items := make([]undoPreviewItem, 0, len(rec.Items))
 	counts := map[string]int{}
 	for _, it := range rec.Items {
@@ -386,7 +385,7 @@ func undoApply(q undoRequest) (any, error) {
 	for _, id := range q.Ids {
 		picked[path.Clean(strings.TrimSpace(id))] = true
 	}
-	c := s.sftpClient
+	c := s.files()
 	results := []map[string]any{}
 	remaining := make([]UndoItem, 0, len(rec.Items))
 	done := 0

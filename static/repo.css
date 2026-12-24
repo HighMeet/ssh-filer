@@ -1,0 +1,24 @@
+/* 文件仓库模型：类型切换、徽标与只读能力样式 */
+.repo-kind-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+.repo-kind { border: 1px solid var(--border, #d5dbe6); background: var(--bg, #fff); color: var(--text, #1f2937); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; transition: all .15s ease; }
+.repo-kind:hover { border-color: var(--accent, #2563eb); }
+.repo-kind.active { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; border-color: transparent; box-shadow: 0 3px 10px rgba(59, 130, 246, .28); }
+.repo-name-field { margin-bottom: 8px; }
+.repo-fields { display: flex; flex-direction: column; gap: 8px; }
+.repo-fields.hidden, .repo-name-field.hidden, .repo-badge.hidden { display: none !important; }
+.field-hint { font-size: 11px; color: var(--muted, #64748b); line-height: 1.5; }
+.repo-check { margin-top: 2px; }
+.repo-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: #fff; background: linear-gradient(135deg, #64748b, #475569); flex: none; }
+.repo-badge.kind-ssh { background: linear-gradient(135deg, #0ea5e9, #2563eb); }
+.repo-badge.kind-http { background: linear-gradient(135deg, #10b981, #059669); }
+.repo-badge.kind-webdav { background: linear-gradient(135deg, #f59e0b, #ea580c); }
+.repo-badge.kind-s3 { background: linear-gradient(135deg, #a855f7, #7c3aed); }
+.repo-readonly .directory-line [data-role="mkdir"],
+.repo-readonly .directory-line [data-role="upload"],
+.repo-readonly .directory-line [data-role="moreMenu"],
+.repo-readonly .directory-line .directory-more { display: none !important; }
+.repo-readonly .pathbar [data-role="refresh"] { display: inline-flex; }
+.repo-readonly .tabbar .tab-add { opacity: .85; }
+/* 非 SSH 文件仓库不支持远程桌面，隐藏对应按钮 */
+.repo-nonssh .pane-foot [data-role="rdBtn"] { display: none !important; }
+[data-desk="dark"] .repo-kind { background: #0f172a; border-color: #334155; color: #e2e8f0; }

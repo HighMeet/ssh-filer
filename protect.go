@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"fmt"
-	"github.com/pkg/sftp"
 	"io"
 	"io/fs"
 	"net/http"
@@ -17,7 +16,7 @@ import (
 
 const vaultName = ".filebridge-protect"
 
-func vault(c *sftp.Client) (string, error) {
+func vault(c repoFS) (string, error) {
 	h, e := c.Getwd()
 	if e != nil {
 		return "", e
@@ -35,7 +34,7 @@ func vault(c *sftp.Client) (string, error) {
 	}
 	return v, e
 }
-func exclusive(c *sftp.Client, p string, r io.Reader) error {
+func exclusive(c repoFS, p string, r io.Reader) error {
 	f, e := c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if e != nil {
 		return e
@@ -50,7 +49,7 @@ func exclusive(c *sftp.Client, p string, r io.Reader) error {
 	return e
 }
 // preserveID 与 preserve 相同，但返回生成的备份/回收条目 ID（未产生条目时为空串），便于任务级撤销精确找回。
-func preserveID(c *sftp.Client, p string, trash bool) (string, error) {
+func preserveID(c repoFS, p string, trash bool) (string, error) {
 	p = path.Clean(p)
 	if !path.IsAbs(p) || p == "/" || strings.Contains(p+"/", "/"+vaultName+"/") {
 		return "", fmt.Errorf("禁止操作保护路径")
@@ -106,11 +105,11 @@ func preserveID(c *sftp.Client, p string, trash bool) (string, error) {
 	return id, nil
 }
 
-func preserve(c *sftp.Client, p string, trash bool) error {
+func preserve(c repoFS, p string, trash bool) error {
 	_, e := preserveID(c, p, trash)
 	return e
 }
-func protectedOpen(c *sftp.Client, p string) (*sftp.File, error) {
+func protectedOpen(c repoFS, p string) (repoFile, error) {
 	if e := preserve(c, p, false); e != nil {
 		return nil, e
 	}
@@ -146,7 +145,7 @@ func protectAction(q protectRequest) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := s.sftpClient
+	c := s.files()
 	switch q.Action {
 	case "trash":
 		n := 0
@@ -266,8 +265,8 @@ func previewTransfer(q TransferRequest) (any, error) {
 		return nil, e
 	}
 	d := b.resolve(q.DstDir)
-	c := b.sftpClient
-	p := planner{preview: true, src: a.sftpClient, dst: c, dstDir: d, conflict: q.Conflict, incremental: q.Incremental, mirror: q.Mirror || q.MirrorContents, expected: map[string]bool{}, excludes: q.Excludes, skipDst: pathSet(q.SkipDst), keepDst: pathSet(q.KeepDst)}
+	c := b.files()
+	p := planner{preview: true, src: a.files(), dst: c, dstDir: d, conflict: q.Conflict, incremental: q.Incremental, mirror: q.Mirror || q.MirrorContents, expected: map[string]bool{}, excludes: q.Excludes, skipDst: pathSet(q.SkipDst), keepDst: pathSet(q.KeepDst)}
 	if p.mirror || p.conflict == "" {
 		p.conflict = "overwrite"
 	}
@@ -365,12 +364,14 @@ func previewTransfer(q TransferRequest) (any, error) {
 		}
 	}
 	free := "未知"
-	if st, x := c.StatVFS(d); x == nil {
-		n := st.Bavail * st.Frsize
-		if n < uint64(need) {
-			return nil, fmt.Errorf("目标空间不足")
+	if sf, ok := c.(*sshRepoFS); ok {
+		if st, x := sf.c.StatVFS(d); x == nil {
+			n := st.Bavail * st.Frsize
+			if n < uint64(need) {
+				return nil, fmt.Errorf("目标空间不足")
+			}
+			free = humanBytes(int64(n))
 		}
-		free = humanBytes(int64(n))
 	}
 	groups := []PlanGroup{}
 	if len(adds) > 0 {
@@ -416,7 +417,7 @@ type TimelineCurrent struct {
 	Hash    string `json:"hash,omitempty"`
 }
 
-func vaultLocation(c *sftp.Client) (string, error) {
+func vaultLocation(c repoFS) (string, error) {
 	h, e := c.Getwd()
 	if e != nil {
 		return "", e
@@ -425,7 +426,7 @@ func vaultLocation(c *sftp.Client) (string, error) {
 }
 
 // readVaultMeta 安全读取备份条目的 .meta（原始路径）。
-func readVaultMeta(c *sftp.Client, metaPath string) (string, bool) {
+func readVaultMeta(c repoFS, metaPath string) (string, bool) {
 	f, e := c.Open(metaPath)
 	if e != nil {
 		return "", false
@@ -454,7 +455,7 @@ func parseVaultTime(id string) int64 {
 
 // timelineAction 列出某个目录下所有历史版本快照及这些路径的当前状态。
 func timelineAction(s *Session, q protectRequest) (any, error) {
-	c := s.sftpClient
+	c := s.files()
 	dir := path.Clean(s.resolve(q.Dir))
 	v, e := vaultLocation(c)
 	if e != nil {
@@ -528,7 +529,7 @@ func timelineAction(s *Session, q protectRequest) (any, error) {
 func safeMember(n string) bool {
 	return fs.ValidPath(n) && n != "." && !strings.ContainsAny(n, "\\:\x00") && !strings.Contains("/"+n+"/", "/"+vaultName+"/")
 }
-func browseArchive(c *sftp.Client, src, d string, q protectRequest) (any, error) {
+func browseArchive(c repoFS, src, d string, q protectRequest) (any, error) {
 	f, e := c.Open(src)
 	if e != nil {
 		return nil, e

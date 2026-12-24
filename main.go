@@ -37,15 +37,24 @@ type Session struct {
 	User string
 	Home string
 
+	Kind       string
+	Name       string
+	URL        string
+	Caps       RepoCap
 	sshClient  *ssh.Client
 	sftpClient *sftp.Client
+	fs         repoFS
 	closeOnce  sync.Once
 }
 
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
-		_ = s.sftpClient.Close()
-		_ = s.sshClient.Close()
+		if s.sftpClient != nil {
+			_ = s.sftpClient.Close()
+		}
+		if s.sshClient != nil {
+			_ = s.sshClient.Close()
+		}
 	})
 }
 
@@ -259,23 +268,30 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	sess := &Session{
 		ID:         randomID(),
+		Kind:       "ssh",
+		Name:       req.User + "@" + req.Host + ":" + strconv.Itoa(req.Port),
 		Host:       req.Host,
 		Port:       req.Port,
 		User:       req.User,
 		Home:       path.Clean(home),
+		Caps:       RepoCap{Read: true, Write: true, Exec: true, Desktop: true},
 		sshClient:  sshClient,
 		sftpClient: sftpClient,
 	}
+	sess.fs = newSSHRepoFS(sftpClient)
 	sessMu.Lock()
 	sessions[sess.ID] = sess
 	sessMu.Unlock()
 
 	writeJSON(w, map[string]any{
-		"id":   sess.ID,
-		"home": sess.Home,
-		"user": sess.User,
-		"host": sess.Host,
-		"port": sess.Port,
+		"id":           sess.ID,
+		"kind":         sess.Kind,
+		"name":         sess.Name,
+		"home":         sess.Home,
+		"user":         sess.User,
+		"host":         sess.Host,
+		"port":         sess.Port,
+		"capabilities": sess.Caps,
 	})
 }
 
@@ -319,7 +335,7 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.resolve(r.URL.Query().Get("path"))
-	infos, err := sess.sftpClient.ReadDir(p)
+	infos, err := sess.files().ReadDir(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			writeErr(w, http.StatusBadRequest, "目录不存在："+p)
@@ -355,9 +371,14 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{
-		"path":    p,
-		"parent":  parent,
-		"entries": entries,
+		"path":         p,
+		"parent":       parent,
+		"entries":      entries,
+		"kind":         sess.Kind,
+		"name":         sess.Name,
+		"url":          sess.URL,
+		"home":         sess.Home,
+		"capabilities": sess.Caps,
 	})
 }
 
@@ -377,6 +398,10 @@ func handleMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if req.Dir == "" {
 		req.Dir = req.Path
 	}
@@ -386,7 +411,7 @@ func handleMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dirPath := path.Join(sess.resolve(req.Dir), name)
-	if err := sess.sftpClient.MkdirAll(dirPath); err != nil {
+	if err := sess.files().MkdirAll(dirPath); err != nil {
 		writeErr(w, http.StatusBadRequest, "创建目录失败："+err.Error())
 		return
 	}
@@ -408,6 +433,10 @@ func handleRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p := sess.resolve(req.Path)
 	name := strings.TrimSpace(req.NewName)
 	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
@@ -423,18 +452,18 @@ func handleRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "path": newPath})
 		return
 	}
-	if fi, err := sess.sftpClient.Lstat(newPath); err == nil && fi != nil {
+	if fi, err := sess.files().Lstat(newPath); err == nil && fi != nil {
 		writeErr(w, http.StatusBadRequest, "目标名称已存在："+name)
 		return
 	}
-	if err := sess.sftpClient.Rename(p, newPath); err != nil {
+	if err := sess.files().Rename(p, newPath); err != nil {
 		writeErr(w, http.StatusBadRequest, "重命名失败："+err.Error())
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "path": newPath})
 }
 
-func removeAllSFTP(c *sftp.Client, p string) error {
+func removeAllSFTP(c repoFS, p string) error {
 	fi, err := c.Lstat(p)
 	if err != nil {
 		if isNotExist(err) {
@@ -471,6 +500,10 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if len(req.Paths) == 0 {
 		writeErr(w, http.StatusBadRequest, "未选择要删除的项目")
 		return
@@ -483,8 +516,14 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, "不允许删除根目录或用户主目录："+p)
 			continue
 		}
-		if err := preserve(sess.sftpClient, p, true); err != nil {
-			errs = append(errs, fmt.Sprintf("删除失败 %s：%v", p, err))
+		var delErr error
+		if sess.isSSH() {
+			delErr = preserve(sess.files(), p, true)
+		} else {
+			delErr = removeAllRepo(sess.files(), p)
+		}
+		if delErr != nil {
+			errs = append(errs, fmt.Sprintf("删除失败 %s：%v", p, delErr))
 			continue
 		}
 		deleted++
@@ -503,19 +542,28 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	name := q.Get("name")
 	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
 		writeErr(w, http.StatusBadRequest, "文件名不合法")
 		return
 	}
 	dir := sess.resolve(q.Get("dir"))
-	fi, err := sess.sftpClient.Stat(dir)
+	fi, err := sess.files().Stat(dir)
 	if err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目标目录不存在："+dir)
 		return
 	}
 	dst := path.Join(dir, name)
-	f, err := protectedOpen(sess.sftpClient, dst)
+	var f repoFile
+	if sess.isSSH() {
+		f, err = protectedOpen(sess.files(), dst)
+	} else {
+		f, err = sess.files().OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建远端文件失败："+err.Error())
 		return
@@ -578,6 +626,8 @@ func main() {
 	mux := http.NewServeMux()
 	registerProtect(mux)
 	registerUndo(mux)
+	registerHero(mux)
+	mux.HandleFunc("/api/repo/open", handleRepoOpen)
 	mux.HandleFunc("/api/connect", handleConnect)
 	mux.HandleFunc("/api/disconnect", handleDisconnect)
 	mux.HandleFunc("/api/list", handleList)

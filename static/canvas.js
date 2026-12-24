@@ -475,9 +475,11 @@
     });
   }
 
-  function clearLinks() {
+  async function clearLinks() {
     if (!S.edges.length) return;
-    if (!window.confirm(L('确定清空画布上的全部连线吗？（不影响机器卡片）', 'Clear all connections on the canvas? Machines remain.'))) return;
+    var clearMsg = L('确定清空画布上的全部连线吗？（不影响机器卡片）', 'Clear all connections on the canvas? Machines remain.');
+    var clearOk = window.FBUI ? await FBUI.confirm(clearMsg) : window.confirm(clearMsg);
+    if (!clearOk) return;
     S.edges = [];
     S.linkFrom = null;
     persist();
@@ -733,9 +735,11 @@
       }
     };
     var btnDel = el('button', 'cv-chip danger', L('移除', 'Remove')); btnDel.type = 'button';
-    btnDel.onclick = function (ev) {
+    btnDel.onclick = async function (ev) {
       ev.stopPropagation();
-      if (!window.confirm(L('从画布移除「', 'Remove "') + c.name + L('」吗？不会删除服务器文件。', '" from canvas? Server files are not deleted.'))) return;
+      var delMsg = L('从画布移除「', 'Remove "') + c.name + L('」吗？不会删除服务器文件。', '" from canvas? Server files are not deleted.');
+      var delOk = window.FBUI ? await FBUI.confirm(delMsg) : window.confirm(delMsg);
+      if (!delOk) return;
       S.cards = S.cards.filter(function (x) { return x.id !== c.id; });
       S.edges = S.edges.filter(function (e) { return e.from !== c.id && e.to !== c.id; });
       if (S.sourceId === c.id) S.sourceId = null;
@@ -1425,7 +1429,8 @@
           if (firstErr.status === 409 && d && (d.hostKeyUnknown || d.hostKeyChanged)) {
             var m = (d.hostKeyChanged ? L('主机密钥已变化，确认信任新指纹？', 'Host key changed. Trust the new fingerprint?') : L('首次连接该主机，确认信任指纹？', 'First connection. Trust this fingerprint?')) +
               '\n' + d.host + ':' + d.port + '\n' + d.fingerprint;
-            if (!window.confirm(m)) throw new Error(L('已取消连接', 'Connection cancelled'));
+            var trustOk = window.FBUI ? await FBUI.confirm(m, { okText: L('信任并继续', 'Trust & continue') }) : window.confirm(m);
+            if (!trustOk) throw new Error(L('已取消连接', 'Connection cancelled'));
             data = await api('/api/connect', { method: 'POST', body: JSON.stringify(Object.assign({}, payload, { trustFingerprint: d.fingerprint })) });
           } else throw firstErr;
         }
@@ -1976,8 +1981,10 @@
       var schedB = el('button', 'btn small', L('定时', 'Schedule')); schedB.type = 'button';
       schedB.onclick = function () { closeModal(); openScheduleModal(tpl); };
       var delB = el('button', 'btn small', L('删除', 'Delete')); delB.type = 'button';
-      delB.onclick = function () {
-        if (!window.confirm(L('删除模板「', 'Delete template "') + tpl.name + L('」？（不影响机器与已保存的定时）', '"? (Machines and schedules remain)'))) return;
+      delB.onclick = async function () {
+        var tplMsg = L('删除模板「', 'Delete template "') + tpl.name + L('」？（不影响机器与已保存的定时）', '"? (Machines and schedules remain)');
+        var tplOk = window.FBUI ? await FBUI.confirm(tplMsg) : window.confirm(tplMsg);
+        if (!tplOk) return;
         S.templates = S.templates.filter(function (t) { return t.id !== tpl.id; });
         saveTemplates(); closeModal(); openTemplatesModal();
       };

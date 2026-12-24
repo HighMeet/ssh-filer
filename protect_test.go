@@ -30,7 +30,7 @@ func TestProtectIsolated(t *testing.T) {
 	defer delete(sessions, "stub")
 	p := d + "/sample"
 	must(os.WriteFile(p, []byte("old"), 0600))
-	f, e := protectedOpen(c, p)
+	f, e := protectedOpen(newSSHRepoFS(c), p)
 	must(e)
 	_, e = f.Write([]byte("new"))
 	must(e)
@@ -51,7 +51,7 @@ func TestProtectIsolated(t *testing.T) {
 		t.Fatal(prefix)
 	}
 	restore("版本")
-	must(preserve(c, p, true))
+	must(preserve(newSSHRepoFS(c), p, true))
 	restore("回收")
 	data, e := os.ReadFile(p)
 	must(e)
@@ -76,7 +76,7 @@ func TestProtectIsolated(t *testing.T) {
 	}
 	must(w.Close())
 	must(z.Close())
-	v, e := browseArchive(c, z.Name(), out, protectRequest{Action: "extract", Names: []string{"ok"}})
+	v, e := browseArchive(newSSHRepoFS(c), z.Name(), out, protectRequest{Action: "extract", Names: []string{"ok"}})
 	must(e)
 	if len(v.([]string)) != 1 {
 		t.Fatal(v)

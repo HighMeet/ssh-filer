@@ -1836,3 +1836,118 @@ body:has(.brand:hover) > #progressPanel { animation: xb-screen-shake var(--xb-cy
   body:has(.brand:hover) > .topbar, body:has(.brand:hover) > .transfer-actions,
   body:has(.brand:hover) > .panes, body:has(.brand:hover) > #progressPanel { animation: none; }
 }
+
+/* ---------- 通用选择弹窗（压缩包提取 / 恢复版本 / 传输预检） ---------- */
+.choose-dialog {
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(8, 19, 36, .35);
+  overflow: hidden;
+}
+.choose-dialog[open] { display: flex; flex-direction: column; }
+.choose-dialog::backdrop { background: rgba(8, 19, 36, .55); backdrop-filter: blur(3px); }
+.choose-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(37, 99, 235, .07), transparent);
+}
+.choose-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  box-shadow: 0 4px 12px rgba(59, 130, 246, .3);
+}
+.choose-icon svg { width: 20px; height: 20px; }
+.choose-titles { min-width: 0; }
+.choose-title { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.choose-sub { margin: 4px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.choose-toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 20px 0; }
+.choose-count { margin-left: auto; font-size: 12px; }
+.choose-list {
+  flex: 1;
+  min-height: 0;
+  max-height: 56vh;
+  overflow: auto;
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.choose-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  line-height: 1.5;
+  transition: background .12s ease;
+}
+.choose-item:hover { background: var(--row-hover); }
+.choose-item.checked { background: var(--row-selected); }
+.choose-item input { margin: 2px 0 0; width: 15px; height: 15px; flex: none; accent-color: var(--primary); cursor: pointer; }
+.choose-text { min-width: 0; flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; }
+.choose-path { color: var(--muted); }
+.choose-name { font-weight: 600; color: var(--text); }
+.choose-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.choose-foot .btn { min-width: 76px; justify-content: center; }
+.choose-dialog .btn:disabled { opacity: .5; cursor: not-allowed; }
+.choose-list::-webkit-scrollbar { width: 10px; }
+.choose-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 3px solid var(--panel); }
+.choose-list::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 通用消息 / 确认 / 输入弹窗 ---------- */
+.fb-message-dialog { width: min(560px, 92vw); }
+.fb-dialog-icon.ask { background: linear-gradient(135deg, #0ea5e9, #6366f1); }
+.fb-dialog-icon.info { background: linear-gradient(135deg, #0ea5e9, #3b82f6); }
+.fb-dialog-icon.danger { background: linear-gradient(135deg, #f97316, #dc2626); box-shadow: 0 4px 12px rgba(220, 38, 38, .3); }
+.fb-dialog-body {
+  padding: 14px 20px 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 52vh;
+  overflow: auto;
+}
+.fb-dialog-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.fb-dialog-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, .16); }
+textarea.fb-dialog-input { resize: vertical; min-height: 96px; }
+.btn.danger-solid { background: #dc2626; border-color: #dc2626; color: #fff; }
+.btn.danger-solid:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }

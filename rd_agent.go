@@ -727,7 +727,9 @@ var (
 
 func rdDetectScreenSize(display string) (int, int, error) {
 	env := rdWithEnv(os.Environ(), display, os.Getenv("XAUTHORITY"))
-	if out, err := exec.Command("xrandr", "--current").Output(); err == nil {
+	cmd := exec.Command("xrandr", "--current")
+	cmd.Env = env
+	if out, err := cmd.Output(); err == nil {
 		if m := rdXrandrRe.FindSubmatch(out); len(m) == 3 {
 			w, _ := strconv.Atoi(string(m[1]))
 			h, _ := strconv.Atoi(string(m[2]))
@@ -736,7 +738,7 @@ func rdDetectScreenSize(display string) (int, int, error) {
 			}
 		}
 	}
-	cmd := exec.Command("xdpyinfo")
+	cmd = exec.Command("xdpyinfo")
 	cmd.Env = env
 	if out, err := cmd.Output(); err == nil {
 		if m := rdXdpyRe.FindSubmatch(out); len(m) == 3 {
@@ -758,7 +760,7 @@ func rdDetectScreenSize(display string) (int, int, error) {
 			}
 		}
 	}
-	return 0, 0, errors.New("xrandr / xdpyinfo 均不可用")
+	return 0, 0, errors.New("无法获取屏幕分辨率（请确认当前用户有可用的 X11 桌面会话，且 xrandr 或 xdpyinfo 可用）")
 }
 
 // ---------- 采集与编码 ----------

@@ -8,13 +8,15 @@
   <script>try{if(localStorage.getItem("filebridge.zen")==="1")document.documentElement.classList.add("zen");}catch(e){}</script>
   <link rel="manifest" href="/manifest.webmanifest">
   <link id="favicon" rel="icon" href="/icon.svg?v=20261224-xiaoke14" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=20261224-xiaoke14">
+  <link rel="stylesheet" href="/style.css?v=20261224-choose2">
   <link rel="stylesheet" href="/desk.css?v=20261224-flow">
   <link rel="stylesheet" href="/intel.css?v=20261224-viewertools4">
   <link rel="stylesheet" href="/ops.css">
   <link rel="stylesheet" href="/rd.css?v=20261224-rdssh1">
   <link rel="stylesheet" href="/canvas.css?v=20261224-canvas6">
   <link rel="stylesheet" href="/zen.css?v=20261224-zen1">
+  <link rel="stylesheet" href="/repo.css?v=20261224-repo2">
+  <link rel="stylesheet" href="/hero.css?v=20261224-skins1">
 </head>
 <body>
   <header class="topbar">
@@ -149,6 +151,7 @@
     <section class="pane" id="pane-A" data-side="A">
       <div class="pane-head">
         <span class="pane-title" data-role="title">未连接</span>
+        <span class="repo-badge hidden" data-role="repoBadge"></span>
         <button class="btn danger" data-role="disconnect">断开连接</button>
       </div>
       <div class="tabbar" data-role="tabBar"></div>
@@ -156,8 +159,20 @@
       <form class="connect-form" data-role="connectForm" autocomplete="off">
         <div class="connect-heading">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></svg>
-          <strong>连接 SSH 主机</strong>
+          <strong data-role="connectHeading">添加文件仓库</strong>
         </div>
+        <div class="repo-kind-tabs" data-role="repoKindTabs" role="tablist" aria-label="文件仓库类型">
+          <button type="button" class="repo-kind active" data-kind="ssh">SSH 机器</button>
+          <button type="button" class="repo-kind" data-kind="http">HTTP URL</button>
+          <button type="button" class="repo-kind" data-kind="webdav">WebDAV</button>
+          <button type="button" class="repo-kind" data-kind="s3">S3 对象存储</button>
+        </div>
+        <input type="hidden" name="repoKind" value="ssh">
+        <label class="field repo-name-field hidden" data-repo-nonssh>
+          仓库名称（可选）
+          <input name="repoName" placeholder="例如 团队镜像站 / 备份桶" spellcheck="false">
+        </label>
+        <div class="repo-fields" data-repo="ssh">
         <div class="row fav-row">
           <select data-role="favSelect" class="fav-select"><option value="">暂无收藏连接</option></select>
           <button type="button" class="btn" data-role="favDelete" title="删除当前选中的收藏连接">删除收藏</button>
@@ -192,6 +207,61 @@
         </div>
         <textarea name="privateKey" data-auth="key" class="key-area hidden" spellcheck="false"
           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        </div>
+        <div class="repo-fields hidden" data-repo="http">
+          <label class="field">URL 链接
+            <input name="httpUrl" placeholder="http://host/dir/ 目录索引，或 https://host/file.zip 单文件链接" spellcheck="false">
+          </label>
+          <div class="row">
+            <label class="field grow">用户名（可选）
+              <input name="httpUser" placeholder="Basic 认证用户名" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">密码 / 令牌（可选）
+              <input name="httpPass" type="password" placeholder="Basic 认证密码" autocomplete="off">
+            </label>
+          </div>
+          <div class="field-hint">只读仓库：支持 Nginx/Apache 目录索引、JSON 列表与单文件链接，可下载与作为传输源。</div>
+        </div>
+        <div class="repo-fields hidden" data-repo="webdav">
+          <label class="field">WebDAV 地址
+            <input name="webdavUrl" placeholder="http://host:5005/dav/" spellcheck="false">
+          </label>
+          <div class="row">
+            <label class="field grow">用户名
+              <input name="webdavUser" placeholder="WebDAV 用户名" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">密码
+              <input name="webdavPass" type="password" placeholder="WebDAV 密码" autocomplete="off">
+            </label>
+          </div>
+          <div class="field-hint">可读写仓库：浏览、下载、上传、新建目录、重命名、删除与跨仓库传输。</div>
+        </div>
+        <div class="repo-fields hidden" data-repo="s3">
+          <div class="row">
+            <label class="field grow">Endpoint
+              <input name="s3Endpoint" placeholder="https://s3.amazonaws.com 或 http://minio:9000" spellcheck="false">
+            </label>
+            <label class="field region">Region
+              <input name="s3Region" placeholder="us-east-1" spellcheck="false">
+            </label>
+            <label class="field grow">Bucket
+              <input name="s3Bucket" placeholder="bucket 名称" spellcheck="false">
+            </label>
+          </div>
+          <div class="row">
+            <label class="field grow">Access Key
+              <input name="s3AccessKey" placeholder="Access Key ID" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">Secret Key
+              <input name="s3SecretKey" type="password" placeholder="Secret Access Key" autocomplete="off">
+            </label>
+            <label class="field grow">前缀目录（可选）
+              <input name="s3Prefix" placeholder="例如 backups/prod" spellcheck="false">
+            </label>
+          </div>
+          <label class="check-label repo-check"><input type="checkbox" name="s3PathStyle" checked> 使用 Path-Style 访问（MinIO / 自建 S3 通常需要勾选）</label>
+          <div class="field-hint">可读写对象存储仓库：将 Bucket（及前缀）视为目录树，支持跨仓库传输与同步。</div>
+        </div>
         <div class="row form-foot">
           <button type="submit" class="btn primary" data-role="connectBtn">连接</button>
           <span class="connect-msg" data-role="connectMsg"></span>
@@ -286,6 +356,7 @@
     <section class="pane" id="pane-B" data-side="B">
       <div class="pane-head">
         <span class="pane-title" data-role="title">未连接</span>
+        <span class="repo-badge hidden" data-role="repoBadge"></span>
         <button class="btn danger" data-role="disconnect">断开连接</button>
       </div>
       <div class="tabbar" data-role="tabBar"></div>
@@ -293,8 +364,20 @@
       <form class="connect-form" data-role="connectForm" autocomplete="off">
         <div class="connect-heading">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></svg>
-          <strong>连接 SSH 主机</strong>
+          <strong data-role="connectHeading">添加文件仓库</strong>
         </div>
+        <div class="repo-kind-tabs" data-role="repoKindTabs" role="tablist" aria-label="文件仓库类型">
+          <button type="button" class="repo-kind active" data-kind="ssh">SSH 机器</button>
+          <button type="button" class="repo-kind" data-kind="http">HTTP URL</button>
+          <button type="button" class="repo-kind" data-kind="webdav">WebDAV</button>
+          <button type="button" class="repo-kind" data-kind="s3">S3 对象存储</button>
+        </div>
+        <input type="hidden" name="repoKind" value="ssh">
+        <label class="field repo-name-field hidden" data-repo-nonssh>
+          仓库名称（可选）
+          <input name="repoName" placeholder="例如 团队镜像站 / 备份桶" spellcheck="false">
+        </label>
+        <div class="repo-fields" data-repo="ssh">
         <div class="row fav-row">
           <select data-role="favSelect" class="fav-select"><option value="">暂无收藏连接</option></select>
           <button type="button" class="btn" data-role="favDelete" title="删除当前选中的收藏连接">删除收藏</button>
@@ -329,6 +412,61 @@
         </div>
         <textarea name="privateKey" data-auth="key" class="key-area hidden" spellcheck="false"
           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        </div>
+        <div class="repo-fields hidden" data-repo="http">
+          <label class="field">URL 链接
+            <input name="httpUrl" placeholder="http://host/dir/ 目录索引，或 https://host/file.zip 单文件链接" spellcheck="false">
+          </label>
+          <div class="row">
+            <label class="field grow">用户名（可选）
+              <input name="httpUser" placeholder="Basic 认证用户名" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">密码 / 令牌（可选）
+              <input name="httpPass" type="password" placeholder="Basic 认证密码" autocomplete="off">
+            </label>
+          </div>
+          <div class="field-hint">只读仓库：支持 Nginx/Apache 目录索引、JSON 列表与单文件链接，可下载与作为传输源。</div>
+        </div>
+        <div class="repo-fields hidden" data-repo="webdav">
+          <label class="field">WebDAV 地址
+            <input name="webdavUrl" placeholder="http://host:5005/dav/" spellcheck="false">
+          </label>
+          <div class="row">
+            <label class="field grow">用户名
+              <input name="webdavUser" placeholder="WebDAV 用户名" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">密码
+              <input name="webdavPass" type="password" placeholder="WebDAV 密码" autocomplete="off">
+            </label>
+          </div>
+          <div class="field-hint">可读写仓库：浏览、下载、上传、新建目录、重命名、删除与跨仓库传输。</div>
+        </div>
+        <div class="repo-fields hidden" data-repo="s3">
+          <div class="row">
+            <label class="field grow">Endpoint
+              <input name="s3Endpoint" placeholder="https://s3.amazonaws.com 或 http://minio:9000" spellcheck="false">
+            </label>
+            <label class="field region">Region
+              <input name="s3Region" placeholder="us-east-1" spellcheck="false">
+            </label>
+            <label class="field grow">Bucket
+              <input name="s3Bucket" placeholder="bucket 名称" spellcheck="false">
+            </label>
+          </div>
+          <div class="row">
+            <label class="field grow">Access Key
+              <input name="s3AccessKey" placeholder="Access Key ID" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field grow">Secret Key
+              <input name="s3SecretKey" type="password" placeholder="Secret Access Key" autocomplete="off">
+            </label>
+            <label class="field grow">前缀目录（可选）
+              <input name="s3Prefix" placeholder="例如 backups/prod" spellcheck="false">
+            </label>
+          </div>
+          <label class="check-label repo-check"><input type="checkbox" name="s3PathStyle" checked> 使用 Path-Style 访问（MinIO / 自建 S3 通常需要勾选）</label>
+          <div class="field-hint">可读写对象存储仓库：将 Bucket（及前缀）视为目录树，支持跨仓库传输与同步。</div>
+        </div>
         <div class="row form-foot">
           <button type="submit" class="btn primary" data-role="connectBtn">连接</button>
           <span class="connect-msg" data-role="connectMsg"></span>
@@ -847,7 +985,9 @@
   <script src="/ai-format.js"></script>
   <script src="/rd.js?v=20261224-rdssh1"></script>
   <script src="/i18n.js?v=20261224-canvas1"></script>
-  <script src="/app.js?v=20261224-zen1"></script>
-  <script src="/canvas.js?v=20261224-canvas6"></script>
+  <script src="/app.js?v=20261224-repo6"></script>
+  <script src="/hero.js?v=20261224-skins1"></script>
+
+  <script src="/canvas.js?v=20261224-canvas7"></script>
 </body>
 </html>

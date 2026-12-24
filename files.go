@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pkg/sftp"
 )
 
 const (
@@ -31,7 +30,7 @@ func handleTextRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.resolve(q.Get("path"))
-	fi, err := sess.sftpClient.Stat(p)
+	fi, err := sess.files().Stat(p)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "文件不存在："+err.Error())
 		return
@@ -40,7 +39,7 @@ func handleTextRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "目录不能作为文本打开")
 		return
 	}
-	f, err := sess.sftpClient.Open(p)
+	f, err := sess.files().Open(p)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "打开文件失败："+err.Error())
 		return
@@ -90,8 +89,17 @@ func handleTextSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "内容超过 4MB 限制，无法在线保存")
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p := sess.resolve(req.Path)
-	f, err := protectedOpen(sess.sftpClient, p)
+	var f repoFile
+	if sess.isSSH() {
+		f, err = protectedOpen(sess.files(), p)
+	} else {
+		f, err = sess.files().OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "打开目标文件失败："+err.Error())
 		return
@@ -124,7 +132,7 @@ func handleTail(w http.ResponseWriter, r *http.Request) {
 	if lines > 2000 {
 		lines = 2000
 	}
-	fi, err := sess.sftpClient.Stat(p)
+	fi, err := sess.files().Stat(p)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "文件不存在："+err.Error())
 		return
@@ -133,7 +141,7 @@ func handleTail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "目录不能 tail")
 		return
 	}
-	f, err := sess.sftpClient.Open(p)
+	f, err := sess.files().Open(p)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "打开文件失败："+err.Error())
 		return
@@ -185,6 +193,10 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
 		writeErr(w, http.StatusBadRequest, "文件名不合法")
@@ -192,11 +204,11 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := sess.resolve(req.Dir)
 	p := path.Join(dir, name)
-	if _, err := sess.sftpClient.Lstat(p); err == nil {
+	if _, err := sess.files().Lstat(p); err == nil {
 		writeErr(w, http.StatusBadRequest, "同名文件或目录已存在："+name)
 		return
 	}
-	f, err := sess.sftpClient.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	f, err := sess.files().OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "创建文件失败："+err.Error())
 		return
@@ -220,6 +232,10 @@ func handleChmod(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	ms := strings.TrimSpace(req.Mode)
 	ms = strings.TrimPrefix(ms, "0o")
 	ms = strings.TrimPrefix(ms, "0O")
@@ -229,7 +245,7 @@ func handleChmod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.resolve(req.Path)
-	if err := sess.sftpClient.Chmod(p, os.FileMode(v)); err != nil {
+	if err := sess.files().Chmod(p, os.FileMode(v)); err != nil {
 		writeErr(w, http.StatusBadRequest, "修改权限失败："+err.Error())
 		return
 	}
@@ -251,6 +267,14 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := getSession(req.Sid)
 	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !sess.isSSH() {
+		writeErr(w, http.StatusBadRequest, "该文件仓库类型暂不支持在线压缩，请先下载后处理")
+		return
+	}
+	if err := requireWrite(sess); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -276,7 +300,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "不支持的压缩格式")
 		return
 	}
-	af, err := protectedOpen(sess.sftpClient, dst)
+	af, err := protectedOpen(sess.files(), dst)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建压缩包失败："+err.Error())
 		return
@@ -288,7 +312,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 		tw := tar.NewWriter(gw)
 		for _, raw := range req.Paths {
 			p := sess.resolve(raw)
-			if err := addTarPath(tw, sess.sftpClient, p, path.Base(p), &count); err != nil {
+			if err := addTarPath(tw, sess.files(), p, path.Base(p), &count); err != nil {
 				packErr = err
 				break
 			}
@@ -307,7 +331,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 		zw := zip.NewWriter(af)
 		for _, raw := range req.Paths {
 			p := sess.resolve(raw)
-			if err := addZipPath(zw, sess.sftpClient, p, path.Base(p), &count); err != nil {
+			if err := addZipPath(zw, sess.files(), p, path.Base(p), &count); err != nil {
 				packErr = err
 				break
 			}
@@ -320,7 +344,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 	}
 	closeErr := af.Close()
 	if packErr != nil || closeErr != nil {
-		_ = sess.sftpClient.Remove(dst)
+		_ = sess.files().Remove(dst)
 		msg := "压缩失败"
 		if packErr != nil {
 			msg += "：" + packErr.Error()
@@ -330,7 +354,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, msg)
 		return
 	}
-	fi, _ := sess.sftpClient.Stat(dst)
+	fi, _ := sess.files().Stat(dst)
 	var size int64
 	if fi != nil {
 		size = fi.Size()
@@ -338,7 +362,7 @@ func handleCompress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "path": dst, "files": count, "bytes": size})
 }
 
-func addZipPath(zw *zip.Writer, c *sftp.Client, p, rel string, count *int) error {
+func addZipPath(zw *zip.Writer, c repoFS, p, rel string, count *int) error {
 	fi, err := c.Stat(p)
 	if err != nil {
 		return err
@@ -383,7 +407,7 @@ func addZipPath(zw *zip.Writer, c *sftp.Client, p, rel string, count *int) error
 	return nil
 }
 
-func addTarPath(tw *tar.Writer, c *sftp.Client, p, rel string, count *int) error {
+func addTarPath(tw *tar.Writer, c repoFS, p, rel string, count *int) error {
 	fi, err := c.Stat(p)
 	if err != nil {
 		return err
@@ -452,8 +476,16 @@ func handleExtract(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !sess.isSSH() {
+		writeErr(w, http.StatusBadRequest, "该文件仓库类型暂不支持在线解压，请先下载后处理")
+		return
+	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p := sess.resolve(req.Path)
-	fi, err := sess.sftpClient.Stat(p)
+	fi, err := sess.files().Stat(p)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "压缩包不存在："+err.Error())
 		return
@@ -483,18 +515,18 @@ func handleExtract(w http.ResponseWriter, r *http.Request) {
 	} else {
 		dst = sess.resolve(dst)
 	}
-	if err := sess.sftpClient.MkdirAll(dst); err != nil {
+	if err := sess.files().MkdirAll(dst); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建目标目录失败："+err.Error())
 		return
 	}
 	var count int
 	switch {
 	case strings.HasSuffix(lower, ".zip"):
-		count, err = extractZipRemote(sess.sftpClient, p, dst)
+		count, err = extractZipRemote(sess.files(), p, dst)
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
-		count, err = extractTarRemote(sess.sftpClient, p, dst, true)
+		count, err = extractTarRemote(sess.files(), p, dst, true)
 	case strings.HasSuffix(lower, ".tar"):
-		count, err = extractTarRemote(sess.sftpClient, p, dst, false)
+		count, err = extractTarRemote(sess.files(), p, dst, false)
 	default:
 		writeErr(w, http.StatusBadRequest, "仅支持解压 zip / tar / tar.gz / tgz")
 		return
@@ -506,7 +538,7 @@ func handleExtract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "path": dst, "files": count})
 }
 
-func extractZipRemote(c *sftp.Client, archive, dst string) (int, error) {
+func extractZipRemote(c repoFS, archive, dst string) (int, error) {
 	tmp, err := os.CreateTemp("", "filebridge-extract-*.zip")
 	if err != nil {
 		return 0, err
@@ -571,7 +603,7 @@ func extractZipRemote(c *sftp.Client, archive, dst string) (int, error) {
 	return count, nil
 }
 
-func extractTarRemote(c *sftp.Client, archive, dst string, gz bool) (int, error) {
+func extractTarRemote(c repoFS, archive, dst string, gz bool) (int, error) {
 	rf, err := c.Open(archive)
 	if err != nil {
 		return 0, err
@@ -663,7 +695,7 @@ func handleDu(w http.ResponseWriter, r *http.Request) {
 		}
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		fi, err := sess.sftpClient.Lstat(p)
+		fi, err := sess.files().Lstat(p)
 		if err != nil {
 			continue
 		}
@@ -674,7 +706,7 @@ func handleDu(w http.ResponseWriter, r *http.Request) {
 		}
 		if fi.IsDir() {
 			dirs++
-			entries, err := sess.sftpClient.ReadDir(p)
+			entries, err := sess.files().ReadDir(p)
 			if err != nil {
 				continue
 			}
@@ -714,7 +746,7 @@ func handleComplete(w http.ResponseWriter, r *http.Request) {
 		dir = sess.resolve(path.Dir(raw))
 		prefix = path.Base(raw)
 	}
-	entries, err := sess.sftpClient.ReadDir(dir)
+	entries, err := sess.files().ReadDir(dir)
 	if err != nil {
 		writeJSON(w, map[string]any{"suggestions": []string{}})
 		return

@@ -16,29 +16,31 @@ import (
 const maxHistory = 100
 
 type HistoryRecord struct {
-	ID            string          `json:"id"`
-	CreatedAt     int64           `json:"createdAt"`
-	FinishedAt    int64           `json:"finishedAt"`
-	SrcLabel      string          `json:"srcLabel"`
-	DstLabel      string          `json:"dstLabel"`
-	DstDir        string          `json:"dstDir"`
-	Status        string          `json:"status"`
-	Message       string          `json:"message"`
-	TotalBytes    int64           `json:"totalBytes"`
-	DoneBytes     int64           `json:"doneBytes"`
-	TotalFiles    int             `json:"totalFiles"`
-	DoneFiles     int             `json:"doneFiles"`
-	Skipped       int             `json:"skipped"`
-	Excluded      int             `json:"excluded"`
-	Unchanged     int             `json:"unchanged"`
-	Renamed       int             `json:"renamed"`
-	Verified      int             `json:"verified"`
-	Moved         int             `json:"moved"`
-	MirrorDeleted int             `json:"mirrorDeleted"`
-	Errors        []string        `json:"errors"`
-	FailedFiles   []FailedFile    `json:"failedFiles"`
-	UndoAvailable bool            `json:"undoAvailable"`
-	Request       TransferRequest `json:"request"`
+	ID            string            `json:"id"`
+	CreatedAt     int64             `json:"createdAt"`
+	FinishedAt    int64             `json:"finishedAt"`
+	SrcLabel      string            `json:"srcLabel"`
+	DstLabel      string            `json:"dstLabel"`
+	DstDir        string            `json:"dstDir"`
+	Status        string            `json:"status"`
+	Message       string            `json:"message"`
+	TotalBytes    int64             `json:"totalBytes"`
+	DoneBytes     int64             `json:"doneBytes"`
+	TotalFiles    int               `json:"totalFiles"`
+	DoneFiles     int               `json:"doneFiles"`
+	Skipped       int               `json:"skipped"`
+	Excluded      int               `json:"excluded"`
+	Unchanged     int               `json:"unchanged"`
+	Renamed       int               `json:"renamed"`
+	Verified      int               `json:"verified"`
+	Moved         int               `json:"moved"`
+	MirrorDeleted int               `json:"mirrorDeleted"`
+	Errors        []string          `json:"errors"`
+	FailedFiles   []FailedFile      `json:"failedFiles"`
+	UndoAvailable bool              `json:"undoAvailable"`
+	Request       TransferRequest   `json:"request"`
+	Timeline      []TransferPoint   `json:"timeline,omitempty"`
+	Diagnosis     []FailureCategory `json:"diagnosis,omitempty"`
 }
 
 var (
@@ -154,6 +156,8 @@ func historyFromJob(job *Job) HistoryRecord {
 		FailedFiles:   st.FailedFiles,
 		UndoAvailable: job.undoCount() > 0,
 		Request:       req,
+		Timeline:      trimTimeline(st.Timeline, 160),
+		Diagnosis:     st.Diagnosis,
 	}
 	if rec.Errors == nil {
 		rec.Errors = []string{}
@@ -168,6 +172,28 @@ func historyFromJob(job *Job) HistoryRecord {
 		rec.Request.Excludes = []string{}
 	}
 	return rec
+}
+
+func trimTimeline(in []TransferPoint, max int) []TransferPoint {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) <= max {
+		out := make([]TransferPoint, len(in))
+		copy(out, in)
+		return out
+	}
+	// 均匀抽样，保留开头与结尾的节奏
+	out := make([]TransferPoint, 0, max)
+	step := float64(len(in)-1) / float64(max-1)
+	for i := 0; i < max; i++ {
+		idx := int(float64(i) * step)
+		if idx >= len(in) {
+			idx = len(in) - 1
+		}
+		out = append(out, in[idx])
+	}
+	return out
 }
 
 func handleHistory(w http.ResponseWriter, r *http.Request) {

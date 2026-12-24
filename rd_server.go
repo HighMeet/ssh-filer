@@ -73,12 +73,24 @@ func rdRunSSH(sess *Session, cmd string, timeout time.Duration) (string, string,
 
 const rdDetectScript = `d="${DISPLAY:-}"
 x="${XAUTHORITY:-}"
+if [ -z "$x" ] && [ -f "$HOME/.Xauthority" ]; then x="$HOME/.Xauthority"; fi
+if [ -z "$d" ] && [ -n "$x" ] && [ -f "$x" ] && command -v xauth >/dev/null 2>&1; then
+  fb=""
+  for n in $(xauth -f "$x" list 2>/dev/null | sed -n 's/.*\/unix:\([0-9][0-9]*\).*/\1/p' | sort -nu); do
+    if [ -e "/tmp/.X11-unix/X$n" ]; then
+      [ -z "$fb" ] && fb=":$n"
+      if DISPLAY=":$n" XAUTHORITY="$x" xdpyinfo >/dev/null 2>&1 || DISPLAY=":$n" XAUTHORITY="$x" xrandr --current >/dev/null 2>&1; then
+        d=":$n"; break
+      fi
+    fi
+  done
+  [ -z "$d" ] && d="$fb"
+fi
 if [ -z "$d" ]; then
   for s in /tmp/.X11-unix/X*; do
     if [ -e "$s" ]; then d=":${s##*X}"; break; fi
   done
 fi
-if [ -z "$x" ] && [ -f "$HOME/.Xauthority" ]; then x="$HOME/.Xauthority"; fi
 printf 'DISPLAY=%s\n' "$d"
 printf 'XAUTHORITY=%s\n' "$x"
 printf 'SESSION_TYPE=%s\n' "${XDG_SESSION_TYPE:-}"
@@ -389,6 +401,10 @@ func handleRDPrepare(w http.ResponseWriter, r *http.Request) {
 	sess, err := getSession(req.Sid)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !sess.isSSH() {
+		writeErr(w, http.StatusBadRequest, "远程桌面仅支持 SSH 文件仓库")
 		return
 	}
 	env, err := rdDetectEnv(sess)

@@ -84,6 +84,10 @@ func handleMove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := requireWrite(sess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	from := sess.resolve(req.From)
 	to := sess.resolve(req.To)
 	if from == "/" || to == "/" {
@@ -94,19 +98,19 @@ func handleMove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "path": to})
 		return
 	}
-	if _, err := sess.sftpClient.Lstat(from); err != nil {
+	if _, err := sess.files().Lstat(from); err != nil {
 		writeErr(w, http.StatusNotFound, "源路径不存在："+err.Error())
 		return
 	}
-	if _, err := sess.sftpClient.Lstat(to); err == nil {
+	if _, err := sess.files().Lstat(to); err == nil {
 		writeErr(w, http.StatusBadRequest, "目标路径已存在："+path.Base(to))
 		return
 	}
-	if err := sess.sftpClient.MkdirAll(path.Dir(to)); err != nil {
+	if err := sess.files().MkdirAll(path.Dir(to)); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建目标目录失败："+err.Error())
 		return
 	}
-	if err := sess.sftpClient.Rename(from, to); err != nil {
+	if err := sess.files().Rename(from, to); err != nil {
 		writeErr(w, http.StatusInternalServerError, "移动失败："+err.Error())
 		return
 	}
@@ -130,7 +134,7 @@ func handleFSScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := sess.resolve(req.Dir)
-	if fi, err := sess.sftpClient.Stat(root); err != nil || !fi.IsDir() {
+	if fi, err := sess.files().Stat(root); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目录不存在："+root)
 		return
 	}
@@ -151,7 +155,7 @@ func handleFSScan(w http.ResponseWriter, r *http.Request) {
 	for len(stack) > 0 {
 		f := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		entries, err := sess.sftpClient.ReadDir(f.abs)
+		entries, err := sess.files().ReadDir(f.abs)
 		if err != nil {
 			continue
 		}
@@ -206,7 +210,7 @@ func handleFSScan(w http.ResponseWriter, r *http.Request) {
 				truncated = true
 				break
 			}
-			fh, err := sess.sftpClient.Open(f.Path)
+			fh, err := sess.files().Open(f.Path)
 			if err != nil {
 				continue
 			}

@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pkg/sftp"
 )
 
 // parseRange 解析单段 Range 头（支持 bytes=start-end、bytes=start-、bytes=-suffix）。
@@ -66,7 +65,7 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.resolve(q.Get("path"))
-	fi, err := sess.sftpClient.Stat(p)
+	fi, err := sess.files().Stat(p)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "文件不存在："+err.Error())
 		return
@@ -104,9 +103,9 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		var serr error
 		if format == "tar.gz" {
-			serr = streamTarGz(out, sess.sftpClient, p, base)
+			serr = streamTarGz(out, sess.files(), p, base)
 		} else {
-			serr = streamZip(out, sess.sftpClient, p, base)
+			serr = streamZip(out, sess.files(), p, base)
 		}
 		if serr != nil {
 			log.Printf("目录打包下载中断 %s: %v", p, serr)
@@ -115,7 +114,7 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 文件：支持 Range 断点续传
-	f, err := sess.sftpClient.Open(p)
+	f, err := sess.files().Open(p)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "打开文件失败："+err.Error())
 		return
@@ -163,7 +162,7 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func streamZip(w io.Writer, c *sftp.Client, root, base string) error {
+func streamZip(w io.Writer, c repoFS, root, base string) error {
 	zw := zip.NewWriter(w)
 	var walk func(dir, rel string) error
 	walk = func(dir, rel string) error {
@@ -226,7 +225,7 @@ func streamZip(w io.Writer, c *sftp.Client, root, base string) error {
 	return zw.Close()
 }
 
-func streamTarGz(w io.Writer, c *sftp.Client, root, base string) error {
+func streamTarGz(w io.Writer, c repoFS, root, base string) error {
 	gw := gzip.NewWriter(w)
 	tw := tar.NewWriter(gw)
 	var walk func(dir, rel string) error

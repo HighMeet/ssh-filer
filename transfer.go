@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/pkg/sftp"
 )
 
 const (
@@ -41,31 +39,61 @@ type FailedFile struct {
 	ModTime int64  `json:"modTime"`
 }
 
+// TransferPoint 是传输过程中的一个进度采样点，用于航道可视化回放。
+type TransferPoint struct {
+	T         int64  `json:"t"`
+	Done      int64  `json:"done"`
+	Total     int64  `json:"total"`
+	Speed     int64  `json:"speed"`
+	Files     int    `json:"files"`
+	DoneFiles int    `json:"doneFiles"`
+	Status    string `json:"status"`
+}
+
 type TransferState struct {
-	ID            string       `json:"id"`
-	Status        string       `json:"status"` // queued / scanning / running / paused / done / canceled / error
-	SrcLabel      string       `json:"srcLabel"`
-	DstLabel      string       `json:"dstLabel"`
-	DstDir        string       `json:"dstDir"`
-	CreatedAt     int64        `json:"createdAt"`
-	PathsCount    int          `json:"pathsCount"`
-	TotalBytes    int64        `json:"totalBytes"`
-	DoneBytes     int64        `json:"doneBytes"`
-	TotalFiles    int          `json:"totalFiles"`
-	DoneFiles     int          `json:"doneFiles"`
-	Active        []ActiveFile `json:"active"` // 当前并行传输中的文件
-	Concurrency   int          `json:"concurrency"`
-	Speed         int64        `json:"speed"` // 字节/秒
-	Skipped       int          `json:"skipped"`
-	Excluded      int          `json:"excluded"`  // 命中排除规则跳过的条目数
-	Unchanged     int          `json:"unchanged"` // 增量同步时因未变化而跳过的文件数
-	Renamed       int          `json:"renamed"`
-	Verified      int          `json:"verified"`      // 校验通过的文件数
-	Moved         int          `json:"moved"`         // 移动模式删除的源文件数
-	MirrorDeleted int          `json:"mirrorDeleted"` // 镜像同步清理的目标端多余条目数
-	Message       string       `json:"message"`
-	Errors        []string     `json:"errors"`
-	FailedFiles   []FailedFile `json:"failedFiles"`
+	ID            string            `json:"id"`
+	Status        string            `json:"status"` // queued / scanning / running / paused / done / canceled / error
+	SrcLabel      string            `json:"srcLabel"`
+	DstLabel      string            `json:"dstLabel"`
+	DstDir        string            `json:"dstDir"`
+	CreatedAt     int64             `json:"createdAt"`
+	PathsCount    int               `json:"pathsCount"`
+	TotalBytes    int64             `json:"totalBytes"`
+	DoneBytes     int64             `json:"doneBytes"`
+	TotalFiles    int               `json:"totalFiles"`
+	DoneFiles     int               `json:"doneFiles"`
+	Active        []ActiveFile      `json:"active"` // 当前并行传输中的文件
+	Concurrency   int               `json:"concurrency"`
+	Speed         int64             `json:"speed"` // 字节/秒
+	Skipped       int               `json:"skipped"`
+	Excluded      int               `json:"excluded"`  // 命中排除规则跳过的条目数
+	Unchanged     int               `json:"unchanged"` // 增量同步时因未变化而跳过的文件数
+	Renamed       int               `json:"renamed"`
+	Verified      int               `json:"verified"`      // 校验通过的文件数
+	Moved         int               `json:"moved"`         // 移动模式删除的源文件数
+	MirrorDeleted int               `json:"mirrorDeleted"` // 镜像同步清理的目标端多余条目数
+	Message       string            `json:"message"`
+	Errors        []string          `json:"errors"`
+	FailedFiles   []FailedFile      `json:"failedFiles"`
+	Timeline      []TransferPoint   `json:"timeline,omitempty"`
+	Diagnosis     []FailureCategory `json:"diagnosis,omitempty"`
+}
+
+// appendTimelinePoint 记录当前进度采样；调用方需持有 job.mu 或独占状态。
+func appendTimelinePoint(s *TransferState, createdAt time.Time) {
+	const maxTimeline = 240
+	if len(s.Timeline) >= maxTimeline {
+		return
+	}
+	s.Timeline = append(s.Timeline, TransferPoint{
+		T:         time.Since(createdAt).Milliseconds(),
+		Done:      s.DoneBytes,
+		Total:     s.TotalBytes,
+		Speed:     s.Speed,
+		Files:     s.TotalFiles,
+		DoneFiles: s.DoneFiles,
+		Status:    s.Status,
+	})
 }
 
 type Job struct {
@@ -210,6 +238,8 @@ func (j *Job) snapshot() TransferState {
 			ModTime: op.modTime.Unix(),
 		})
 	}
+	s.Timeline = append([]TransferPoint(nil), j.state.Timeline...)
+	s.Diagnosis = diagnoseTransfer(s.Errors, s.FailedFiles)
 	return s
 }
 
@@ -421,6 +451,10 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "目标机器："+err.Error())
 		return
 	}
+	if err := requireWrite(dstSess); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if len(req.Paths) == 0 && len(req.PresetFiles) == 0 && len(req.Items) == 0 {
 		writeErr(w, http.StatusBadRequest, "未选择要传输的文件")
 		return
@@ -481,7 +515,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 	req.Excludes = excludes
 
 	cleanDst := dstSess.resolve(req.DstDir)
-	fi, err := dstSess.sftpClient.Stat(cleanDst)
+	fi, err := dstSess.files().Stat(cleanDst)
 	if err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目标目录不存在："+cleanDst)
 		return
@@ -575,7 +609,13 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		pathsCount = len(basketItems)
 	}
 	srcLabel := fmt.Sprintf("%s@%s:%d", srcSess.User, srcSess.Host, srcSess.Port)
+	if !srcSess.isSSH() {
+		srcLabel = srcSess.Name
+	}
 	dstLabel := fmt.Sprintf("%s@%s:%d", dstSess.User, dstSess.Host, dstSess.Port)
+	if !dstSess.isSSH() {
+		dstLabel = dstSess.Name
+	}
 	job := registerJob(req.Concurrency, req, srcLabel, dstLabel, cleanDst, pathsCount)
 	job.opts = opts
 	queued, pos := enqueueJob(job, srcSess, dstSess)
@@ -663,8 +703,8 @@ type rootPair struct {
 
 type planner struct {
 	preview     bool
-	src         *sftp.Client
-	dst         *sftp.Client
+	src         repoFS
+	dst         repoFS
 	dstDir      string
 	conflict    string
 	incremental bool
@@ -1040,7 +1080,7 @@ func partPath(dst string) string {
 }
 
 // renameOverwrite 原子覆盖重命名，优先使用 posix-rename 扩展，不支持时退化为先删后改；返回旧文件备份 ID（无旧文件时为空）。
-func renameOverwrite(c *sftp.Client, old, new string) (string, error) {
+func renameOverwrite(c repoFS, old, new string) (string, error) {
 	backupID, err := preserveID(c, new, false)
 	if err != nil {
 		return "", err
@@ -1055,7 +1095,7 @@ func renameOverwrite(c *sftp.Client, old, new string) (string, error) {
 	return backupID, nil
 }
 
-func hashRemote(c *sftp.Client, p string, buf []byte) (string, error) {
+func hashRemote(c repoFS, p string, buf []byte) (string, error) {
 	f, err := c.Open(p)
 	if err != nil {
 		return "", err
@@ -1074,6 +1114,7 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 			s.Status = status
 			s.Message = msg
 			s.Speed = 0
+			appendTimelinePoint(s, job.createdAt)
 		})
 		job.mu.Lock()
 		job.finishedAt = time.Now()
@@ -1095,8 +1136,8 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 	var p *planner
 	if opts.PresetOps != nil {
 		p = &planner{
-			src:      srcSess.sftpClient,
-			dst:      dstSess.sftpClient,
+			src:      srcSess.files(),
+			dst:      dstSess.files(),
 			dstDir:   dstDir,
 			conflict: "overwrite",
 			expected: map[string]bool{},
@@ -1106,8 +1147,8 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 		p.ops = opts.PresetOps
 	} else {
 		p = &planner{
-			src:         srcSess.sftpClient,
-			dst:         dstSess.sftpClient,
+			src:         srcSess.files(),
+			dst:         dstSess.files(),
 			dstDir:      dstDir,
 			conflict:    opts.Conflict,
 			incremental: opts.Incremental,
@@ -1127,14 +1168,14 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 			}
 		} else if opts.MirrorContents && len(srcPaths) == 1 {
 			root := srcSess.resolve(srcPaths[0])
-			fi, err := srcSess.sftpClient.Stat(root)
+			fi, err := srcSess.files().Stat(root)
 			if err != nil || !fi.IsDir() {
 				finish("error", "目录内容镜像的源路径不存在或不是目录："+root)
 				return
 			}
 			p.mirror = true
 			p.rootPairs = append(p.rootPairs, rootPair{src: root, dst: dstDir})
-			entries, err := srcSess.sftpClient.ReadDir(root)
+			entries, err := srcSess.files().ReadDir(root)
 			if err != nil {
 				finish("error", "读取镜像源目录失败："+err.Error())
 				return
@@ -1223,6 +1264,9 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 					} else {
 						job.state.Speed = (job.state.Speed*2 + inst) / 3
 					}
+				}
+				if job.state.Status == "running" || job.state.Status == "paused" {
+					appendTimelinePoint(&job.state, job.createdAt)
 				}
 				job.mu.Unlock()
 				lastBytes = cur
@@ -1400,7 +1444,7 @@ func mirrorKeep(keep map[string]bool, p string) bool {
 }
 
 // mirrorCleanup 删除目标端不存在于源端预期集合中的文件/目录，返回删除条目数；被 keep 保护的路径会保留（目录会继续清理其中未保护的子项）。
-func mirrorCleanup(job *Job, dst *sftp.Client, expected map[string]bool, roots []rootPair, keep map[string]bool) int {
+func mirrorCleanup(job *Job, dst repoFS, expected map[string]bool, roots []rootPair, keep map[string]bool) int {
 	deleted := 0
 	for _, root := range roots {
 		var walk func(dir string)
@@ -1443,7 +1487,7 @@ func mirrorCleanup(job *Job, dst *sftp.Client, expected map[string]bool, roots [
 	return deleted
 }
 
-func removeAllCount(job *Job, c *sftp.Client, p string) int {
+func removeAllCount(job *Job, c repoFS, p string) int {
 	fi, err := c.Lstat(p)
 	if err != nil {
 		return 0
@@ -1498,7 +1542,7 @@ func (j *Job) finishCanceled(id int64) {
 
 // copyOneFile 带重试的单个文件传输：失败自动重试（默认最多重试 2 次），成功后按需做 SHA-256 校验。
 // 返回已计入进度的字节数（含续传偏移量）与旧文件备份 ID（覆盖时生成，无则为空）。
-func copyOneFile(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, opts TransferOptions) (int64, string, error) {
+func copyOneFile(job *Job, id int64, src, dst repoFS, op planOp, buf []byte, opts TransferOptions) (int64, string, error) {
 	var counted int64 // 本任务中该文件已计入 DoneBytes 的字节数
 	attempts := maxRetries + 1
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -1541,7 +1585,7 @@ func copyOneFile(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byt
 
 // copyAttempt 执行一次拷贝尝试：写 .filebridge-part 临时文件，支持从已有临时文件续传，完成后原子改名并保留修改时间。
 // 返回覆盖时生成的旧文件备份 ID（无旧文件或未覆盖时为空）。
-func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, resume bool, counted *int64) (string, error) {
+func copyAttempt(job *Job, id int64, src, dst repoFS, op planOp, buf []byte, resume bool, counted *int64) (string, error) {
 	part := partPath(op.dst)
 
 	offset := int64(0)

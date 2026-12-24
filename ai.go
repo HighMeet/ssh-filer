@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pkg/sftp"
 )
 
 type AIConfig struct {
@@ -423,15 +422,15 @@ func handleAIPlanTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	srcDir := srcSess.resolve(req.SrcDir)
 	dstDir := dstSess.resolve(req.DstDir)
-	if fi, err := srcSess.sftpClient.Stat(srcDir); err != nil || !fi.IsDir() {
+	if fi, err := srcSess.files().Stat(srcDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "源目录不存在或不是目录："+srcDir)
 		return
 	}
-	if fi, err := dstSess.sftpClient.Stat(dstDir); err != nil || !fi.IsDir() {
+	if fi, err := dstSess.files().Stat(dstDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目标目录不存在或不是目录："+dstDir)
 		return
 	}
-	entries, err := srcSess.sftpClient.ReadDir(srcDir)
+	entries, err := srcSess.files().ReadDir(srcDir)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取源目录失败："+err.Error())
 		return
@@ -552,7 +551,7 @@ JSON 字段：
 			writeErr(w, http.StatusBadRequest, "AI 计划不能直接传输根目录或源目录本身："+rawPath)
 			return
 		}
-		if _, err := srcSess.sftpClient.Stat(abs); err != nil {
+		if _, err := srcSess.files().Stat(abs); err != nil {
 			writeErr(w, http.StatusBadRequest, "AI 计划的源路径不存在："+rawPath)
 			return
 		}
@@ -601,7 +600,7 @@ type diffItem struct {
 	ModTime int64  `json:"modTime"`
 }
 
-func walkDiffTree(c *sftp.Client, root string, max int) (map[string]diffNode, bool) {
+func walkDiffTree(c repoFS, root string, max int) (map[string]diffNode, bool) {
 	out := map[string]diffNode{}
 	truncated := false
 	type frame struct {
@@ -658,17 +657,17 @@ func handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	srcDir := srcSess.resolve(req.SrcDir)
 	dstDir := dstSess.resolve(req.DstDir)
-	if fi, err := srcSess.sftpClient.Stat(srcDir); err != nil || !fi.IsDir() {
+	if fi, err := srcSess.files().Stat(srcDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "源目录不存在："+srcDir)
 		return
 	}
-	if fi, err := dstSess.sftpClient.Stat(dstDir); err != nil || !fi.IsDir() {
+	if fi, err := dstSess.files().Stat(dstDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目标目录不存在："+dstDir)
 		return
 	}
 	const maxNodes = 5000
-	srcMap, truncSrc := walkDiffTree(srcSess.sftpClient, srcDir, maxNodes)
-	dstMap, truncDst := walkDiffTree(dstSess.sftpClient, dstDir, maxNodes)
+	srcMap, truncSrc := walkDiffTree(srcSess.files(), srcDir, maxNodes)
+	dstMap, truncDst := walkDiffTree(dstSess.files(), dstDir, maxNodes)
 	onlySrc, onlyDst, changed, typeChanged := []diffItem{}, []diffItem{}, []diffItem{}, []diffItem{}
 	same := 0
 	for rel, sn := range srcMap {
@@ -789,7 +788,7 @@ func resolveWorkflowPaths(srcSess *Session, srcDir string, entries []os.FileInfo
 		if abs == "/" || abs == srcDir {
 			return nil, fmt.Errorf("工作流不能直接操作根目录或源目录本身：%s", rawPath)
 		}
-		if _, err := srcSess.sftpClient.Stat(abs); err != nil {
+		if _, err := srcSess.files().Stat(abs); err != nil {
 			return nil, fmt.Errorf("工作流中的源路径不存在：%s", rawPath)
 		}
 		add(abs)
@@ -829,15 +828,15 @@ func handleAIWorkflowPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	srcDir := srcSess.resolve(req.SrcDir)
 	dstDir := dstSess.resolve(req.DstDir)
-	if fi, err := srcSess.sftpClient.Stat(srcDir); err != nil || !fi.IsDir() {
+	if fi, err := srcSess.files().Stat(srcDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "源目录不存在或不是目录："+srcDir)
 		return
 	}
-	if fi, err := dstSess.sftpClient.Stat(dstDir); err != nil || !fi.IsDir() {
+	if fi, err := dstSess.files().Stat(dstDir); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "目标目录不存在或不是目录："+dstDir)
 		return
 	}
-	entries, err := srcSess.sftpClient.ReadDir(srcDir)
+	entries, err := srcSess.files().ReadDir(srcDir)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取源目录失败："+err.Error())
 		return
@@ -1048,7 +1047,7 @@ func handleAISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := sess.resolve(req.Dir)
-	if fi, err := sess.sftpClient.Stat(root); err != nil || !fi.IsDir() {
+	if fi, err := sess.files().Stat(root); err != nil || !fi.IsDir() {
 		writeErr(w, http.StatusBadRequest, "搜索目录不存在："+root)
 		return
 	}
@@ -1119,7 +1118,7 @@ func handleAISearch(w http.ResponseWriter, r *http.Request) {
 	for len(stack) > 0 && len(results) < maxResults {
 		f := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		entries, err := sess.sftpClient.ReadDir(f.abs)
+		entries, err := sess.files().ReadDir(f.abs)
 		if err != nil {
 			continue
 		}
@@ -1151,7 +1150,7 @@ func handleAISearch(w http.ResponseWriter, r *http.Request) {
 				ext := strings.ToLower(path.Ext(e.Name()))
 				if textSearchExts[ext] {
 					scannedFiles++
-					fh, err := sess.sftpClient.Open(abs)
+					fh, err := sess.files().Open(abs)
 					if err == nil {
 						data, _ := io.ReadAll(io.LimitReader(fh, 128*1024))
 						fh.Close()

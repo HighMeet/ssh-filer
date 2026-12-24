@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v43-zen1';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-xiaoke14', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-zen1', '/rd.css?v=20261224-rdssh1', '/rd.js?v=20261224-rdssh1', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas6', '/zen.css?v=20261224-zen1', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14'];
+const CACHE_NAME = 'filebridge-shell-v53-skins1';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-choose2', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-repo6', '/rd.css?v=20261224-rdssh1', '/rd.js?v=20261224-rdssh1', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas7', '/zen.css?v=20261224-zen1', '/repo.css?v=20261224-repo2', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14', '/hero.css?v=20261224-skins1', '/hero.js?v=20261224-skins1'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -47,7 +47,7 @@ self.addEventListener('fetch', function (event) {
       return caches.match(req).then(function (cached) {
         if (cached) return cached;
         if (url.pathname === '/app.js' || url.pathname === '/style.css') {
-          return caches.match(url.pathname.indexOf('app.js') !== -1 ? '/app.js?v=20261224-zen1' : '/style.css?v=20261224-xiaoke14');
+          return caches.match(url.pathname.indexOf('app.js') !== -1 ? '/app.js?v=20261224-repo6' : '/style.css?v=20261224-choose2');
         }
         return cached;
       });

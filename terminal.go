@@ -30,6 +30,10 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !sess.isSSH() {
+		writeErr(w, http.StatusBadRequest, "该文件仓库类型不支持执行命令")
+		return
+	}
 	if req.TimeoutSec <= 0 {
 		req.TimeoutSec = 60
 	}
