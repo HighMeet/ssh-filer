@@ -30,6 +30,7 @@ type rdEnvInfo struct {
 	HasFFmpeg   bool
 	HasXdotool  bool
 	HasZenity   bool
+	HasXmessage bool
 	Arch        string
 }
 
@@ -80,6 +81,7 @@ printf 'SESSION_TYPE=%s\n' "${XDG_SESSION_TYPE:-}"
 printf 'FFMPEG=%s\n' "$(command -v ffmpeg || true)"
 printf 'XDOTOOL=%s\n' "$(command -v xdotool || true)"
 printf 'ZENITY=%s\n' "$(command -v zenity || true)"
+printf 'XMESSAGE=%s\n' "$(command -v xmessage || true)"
 printf 'ARCH=%s\n' "$(uname -m)"
 `
 
@@ -111,6 +113,8 @@ func rdDetectEnv(sess *Session) (rdEnvInfo, error) {
 			env.HasXdotool = strings.TrimSpace(v) != ""
 		case "ZENITY":
 			env.HasZenity = strings.TrimSpace(v) != ""
+		case "XMESSAGE":
+			env.HasXmessage = strings.TrimSpace(v) != ""
 		case "ARCH":
 			env.Arch = strings.TrimSpace(v)
 		}
@@ -291,6 +295,7 @@ func handleRDPrepare(w http.ResponseWriter, r *http.Request) {
 		"ffmpeg":    env.HasFFmpeg,
 		"xdotool":   env.HasXdotool,
 		"zenity":    env.HasZenity,
+		"xmessage":  env.HasXmessage,
 		"arch":      env.Arch,
 		"agentPath": env.AgentPath,
 	})

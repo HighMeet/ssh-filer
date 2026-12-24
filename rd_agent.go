@@ -57,27 +57,30 @@ const (
 )
 
 type rdAgent struct {
-	opts       rdAgentOptions
-	display    string
-	screenW    int
-	screenH    int
-	xauth      string
-	outMu      sync.Mutex
-	out        *bufio.Writer
-	encMu      sync.Mutex
-	encStop    context.CancelFunc
-	encDone    chan struct{}
-	preset     rdPresetDef
-	ctlMu      sync.Mutex
-	control    string
-	xdoMu      sync.Mutex
-	xdo        *xdoStream
-	keysMu     sync.Mutex
-	keys       map[string]bool
-	buttons    map[int]bool
-	shutdownCh chan struct{}
-	shutOnce   sync.Once
-	useVAAPI   bool
+	opts         rdAgentOptions
+	display      string
+	screenW      int
+	screenH      int
+	xauth        string
+	outMu        sync.Mutex
+	out          *bufio.Writer
+	encMu        sync.Mutex
+	encStop      context.CancelFunc
+	encDone      chan struct{}
+	preset       rdPresetDef
+	ctlMu        sync.Mutex
+	control      string
+	xdoMu        sync.Mutex
+	xdo          *xdoStream
+	keysMu       sync.Mutex
+	keys         map[string]bool
+	buttons      map[int]bool
+	shutdownCh   chan struct{}
+	shutOnce     sync.Once
+	useVAAPI     bool
+	dialogMu     sync.Mutex
+	dialogCancel context.CancelFunc
+	dialogSeq    uint64
 }
 
 // runRDAgent 是被控端入口：由 `filebridge -agent` 启动，通过 stdin/stdout 与服务端通信。
@@ -143,6 +146,7 @@ func runRDAgent(opts rdAgentOptions) error {
 func (a *rdAgent) stop() {
 	a.shutOnce.Do(func() {
 		close(a.shutdownCh)
+		a.cancelDialog()
 		a.encMu.Lock()
 		if a.encStop != nil {
 			a.encStop()
@@ -219,35 +223,102 @@ func (a *rdAgent) requestControl() {
 	go a.promptControl()
 }
 
+// cancelDialog 取消当前正在等待用户确认的弹窗（释放控制或会话结束时调用，避免被控端残留弹窗）
+func (a *rdAgent) cancelDialog() {
+	a.dialogMu.Lock()
+	cancel := a.dialogCancel
+	a.dialogCancel = nil
+	a.dialogMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// runConfirmDialog 运行确认弹窗；返回 approved（退出码 0）、canceled（被主动取消）、timedOut（超时）
+func (a *rdAgent) runConfirmDialog(timeout time.Duration, build func(context.Context) *exec.Cmd) (approved, canceled, timedOut bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := build(ctx)
+	cmd.Env = a.env()
+	a.dialogMu.Lock()
+	a.dialogSeq++
+	seq := a.dialogSeq
+	a.dialogCancel = cancel
+	a.dialogMu.Unlock()
+	err := cmd.Run()
+	timedOut = ctx.Err() == context.DeadlineExceeded
+	canceled = ctx.Err() == context.Canceled
+	a.dialogMu.Lock()
+	if a.dialogSeq == seq {
+		a.dialogCancel = nil
+	}
+	a.dialogMu.Unlock()
+	return err == nil, canceled, timedOut
+}
+
+func (a *rdAgent) dropPendingControl() {
+	a.ctlMu.Lock()
+	if a.control == rdControlPending {
+		a.control = rdControlReadOnly
+	}
+	a.ctlMu.Unlock()
+}
+
 func (a *rdAgent) promptControl() {
 	approved := false
 	reason := ""
 	if a.opts.AutoApprove {
 		approved = true
 	} else {
-		if _, err := exec.LookPath("zenity"); err != nil {
-			reason = "被控端未安装 zenity，无法弹出控制确认窗口"
-		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, "zenity",
-				"--question",
-				"--title=SSH 文件互传 · 远程控制请求",
-				"--text=远端用户请求控制这台电脑的桌面。\n允许其使用鼠标和键盘吗？",
-				"--ok-label=允许控制",
-				"--cancel-label=拒绝",
-				"--timeout=20",
-				"--width=380",
-			)
-			cmd.Env = a.env()
-			err := cmd.Run()
-			if err == nil {
+		_, zenityErr := exec.LookPath("zenity")
+		_, xmessageErr := exec.LookPath("xmessage")
+		switch {
+		case zenityErr == nil:
+			ok, canceled, timedOut := a.runConfirmDialog(25*time.Second, func(ctx context.Context) *exec.Cmd {
+				return exec.CommandContext(ctx, "zenity",
+					"--question",
+					"--title=SSH 文件互传 · 远程控制请求",
+					"--text=远端用户请求控制这台电脑的桌面。\n允许其使用鼠标和键盘吗？",
+					"--ok-label=允许控制",
+					"--cancel-label=拒绝",
+					"--width=380",
+				)
+			})
+			if canceled {
+				a.dropPendingControl()
+				return
+			}
+			if ok {
 				approved = true
-			} else if ctx.Err() != nil {
+			} else if timedOut {
 				reason = "被控端确认超时，已拒绝"
 			} else {
 				reason = "被控端拒绝了控制请求"
 			}
+		case xmessageErr == nil:
+			// 部分精简系统没有 zenity，回退到 xmessage 弹窗；默认按钮为拒绝，超时由 context 终止，退出码 0 才视为允许
+			ok, canceled, timedOut := a.runConfirmDialog(25*time.Second, func(ctx context.Context) *exec.Cmd {
+				return exec.CommandContext(ctx, "xmessage",
+					"-center",
+					"-title", "SSH FileBridge - Remote Control Request",
+					"-buttons", "Allow:0,Deny:1",
+					"-default", "Deny:1",
+					"Remote user requests control of this desktop.\nAllow mouse and keyboard control?",
+				)
+			})
+			if canceled {
+				a.dropPendingControl()
+				return
+			}
+			if ok {
+				approved = true
+			} else if timedOut {
+				reason = "被控端确认超时，已拒绝"
+			} else {
+				reason = "被控端拒绝了控制请求"
+			}
+		default:
+			reason = "被控端未安装 zenity 或 xmessage，无法弹出控制确认窗口"
 		}
 	}
 	if approved {
@@ -263,11 +334,14 @@ func (a *rdAgent) promptControl() {
 		return
 	}
 	a.ctlMu.Lock()
-	if a.control == rdControlPending {
+	wasPending := a.control == rdControlPending
+	if wasPending {
 		a.control = rdControlReadOnly
 	}
 	a.ctlMu.Unlock()
-	a.writeJSON(map[string]any{"type": "control", "state": "denied", "message": reason})
+	if wasPending {
+		a.writeJSON(map[string]any{"type": "control", "state": "denied", "message": reason})
+	}
 }
 
 func (a *rdAgent) releaseControl() {
@@ -277,6 +351,7 @@ func (a *rdAgent) releaseControl() {
 		a.control = rdControlReadOnly
 	}
 	a.ctlMu.Unlock()
+	a.cancelDialog()
 	a.releaseAllInputs()
 	if wasGranted {
 		go rdNotify("SSH 文件互传", "远程桌面控制已结束")
