@@ -1,4 +1,4 @@
-#opsLauncher { position:fixed; bottom:1rem; right:1rem; z-index:90; background:#155acc; color:white; padding:.65rem 1rem; border:0; border-radius:2rem; cursor:pointer; }
+#opsLauncher { position:fixed; bottom:1rem; left:1rem; z-index:90; background:#155acc; color:white; padding:.65rem 1rem; border:0; border-radius:2rem; cursor:pointer; }
 #opsPanel { box-sizing:border-box; width:min(900px,96vw); max-height:90vh; overflow:auto; margin:auto; padding:clamp(14px,3vw,32px); border:1px solid #ccd6e4; border-radius:16px; background:#f8fafc; color:#192d48; box-shadow:0 20px 70px #10233844; font:14px/1.6 system-ui,sans-serif; }
 #opsPanel::backdrop { background:#10233888; }
 #opsPanel h2 { margin:0 0 8px; }
