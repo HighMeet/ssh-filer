@@ -27,12 +27,23 @@ func relToDir(base, p string) string {
 // 目标端不需要临时文件；条目名使用相对目标目录的路径，因此重名策略、增量跳过依然生效。
 // 注意：压缩模式下逐文件断点续传、并发、SHA-256 校验不适用（gzip/tar 自身校验完整性）。
 func runCompressedTransfer(job *Job, dstSess *Session, p *planner, dstDir string, opts TransferOptions, finish func(status, msg string)) {
+	pendingUndo := make([]UndoItem, 0, len(p.ops))
 	for _, op := range p.ops {
 		if op.kind == opFile {
-			if err := preserve(p.dst, op.dst, false); err != nil {
+			id, err := preserveID(p.dst, op.dst, false)
+			if err != nil {
 				finish("error", err.Error())
 				return
 			}
+			action := "new"
+			if id != "" {
+				action = "overwrite"
+			}
+			mt := op.modTime.Unix()
+			if op.modTime.IsZero() {
+				mt = time.Now().Unix()
+			}
+			pendingUndo = append(pendingUndo, UndoItem{Dst: op.dst, Src: op.src, Action: action, BackupID: id, Size: op.size, ModTime: mt})
 		}
 	}
 	sess, err := dstSess.sshClient.NewSession()
@@ -157,6 +168,10 @@ loop:
 		finish("error", msg)
 		return
 	}
+	// 目标端解压成功，记录撤销所需的条目
+	for _, it := range pendingUndo {
+		job.addUndo(it)
+	}
 
 	if opts.Move {
 		moved := 0
@@ -176,7 +191,7 @@ loop:
 		cleanupEmptySrcDirs(job, p)
 	}
 	if opts.Mirror && len(p.rootPairs) > 0 && len(job.snapshot().Errors) == 0 {
-		if deleted := mirrorCleanup(job, p.dst, p.expected, p.rootPairs); deleted > 0 {
+		if deleted := mirrorCleanup(job, p.dst, p.expected, p.rootPairs, p.keepDst); deleted > 0 {
 			job.update(func(s *TransferState) { s.MirrorDeleted = deleted })
 		}
 	}

@@ -95,6 +95,9 @@ type Job struct {
 	// 失败文件记录（用于仅重传失败项）
 	failed []planOp
 
+	// 撤销记录（任务对目标端产生的变更）
+	undoItems []UndoItem
+
 	// 限速器
 	limiter *rateLimiter
 }
@@ -334,23 +337,32 @@ type PresetFile struct {
 	ModTime int64  `json:"modTime"`
 }
 
+// TransferItem 是传输篮的一项：精确指定源路径与目标路径（目标必须位于 dstDir 内）。
+type TransferItem struct {
+	Src string `json:"src"`
+	Dst string `json:"dst"`
+}
+
 type TransferRequest struct {
-	SrcSid         string       `json:"srcSid"`
-	DstSid         string       `json:"dstSid"`
-	Paths          []string     `json:"paths"`
-	DstDir         string       `json:"dstDir"`
-	Conflict       string       `json:"conflict"`
-	Concurrency    int          `json:"concurrency"`
-	Resume         bool         `json:"resume"`         // 断点续传：复用未完成的 .filebridge-part 临时文件
-	Incremental    bool         `json:"incremental"`    // 增量同步：跳过大小与修改时间相同的文件
-	Verify         bool         `json:"verify"`         // 传输完成后比对两端 SHA-256
-	Compress       bool         `json:"compress"`       // 流式 tar+gzip 打包传输（不适用并发/断点续传）
-	Excludes       []string     `json:"excludes"`       // 排除规则：文件名或相对路径的通配符（如 .git、*.log）
-	LimitKBps      int          `json:"limitKBps"`      // 限速（KB/s），0 为不限
-	PresetFiles    []PresetFile `json:"presetFiles"`    // 仅重传失败项时使用：精确指定源/目标路径
-	Move           bool         `json:"move"`           // 移动模式：成功传输后删除源文件
-	Mirror         bool         `json:"mirror"`         // 镜像同步：完成后删除目标端多余文件/目录
-	MirrorContents bool         `json:"mirrorContents"` // 目录内容镜像：paths 为源目录，目标目录内容与源目录完全一致
+	SrcSid         string         `json:"srcSid"`
+	DstSid         string         `json:"dstSid"`
+	Paths          []string       `json:"paths"`
+	DstDir         string         `json:"dstDir"`
+	Conflict       string         `json:"conflict"`
+	Concurrency    int            `json:"concurrency"`
+	Resume         bool           `json:"resume"`         // 断点续传：复用未完成的 .filebridge-part 临时文件
+	Incremental    bool           `json:"incremental"`    // 增量同步：跳过大小与修改时间相同的文件
+	Verify         bool           `json:"verify"`         // 传输完成后比对两端 SHA-256
+	Compress       bool           `json:"compress"`       // 流式 tar+gzip 打包传输（不适用并发/断点续传）
+	Excludes       []string       `json:"excludes"`       // 排除规则：文件名或相对路径的通配符（如 .git、*.log）
+	LimitKBps      int            `json:"limitKBps"`      // 限速（KB/s），0 为不限
+	PresetFiles    []PresetFile   `json:"presetFiles"`    // 仅重传失败项时使用：精确指定源/目标路径
+	Move           bool           `json:"move"`           // 移动模式：成功传输后删除源文件
+	Mirror         bool           `json:"mirror"`         // 镜像同步：完成后删除目标端多余文件/目录
+	MirrorContents bool           `json:"mirrorContents"` // 目录内容镜像：paths 为源目录，目标目录内容与源目录完全一致
+	Items          []TransferItem `json:"items"`          // 传输篮：每项精确指定源与目标路径
+	SkipDst        []string       `json:"skipDst"`        // 变更演练中取消的新增/覆盖目标路径
+	KeepDst        []string       `json:"keepDst"`        // 变更演练中取消的镜像删除路径（保留目标端）
 }
 
 type TransferOptions struct {
@@ -366,6 +378,31 @@ type TransferOptions struct {
 	Move           bool
 	Mirror         bool
 	MirrorContents bool
+	Items          []TransferItem
+	SkipDst        map[string]bool
+	KeepDst        map[string]bool
+}
+
+// pathSet 把路径列表转为集合，仅保留规范化的绝对路径。
+func pathSet(list []string) map[string]bool {
+	if len(list) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(list))
+	for _, raw := range list {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		p = path.Clean(p)
+		if strings.HasPrefix(p, "/") && p != "/" {
+			m[p] = true
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 func handleTransferStart(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +421,7 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "目标机器："+err.Error())
 		return
 	}
-	if len(req.Paths) == 0 && len(req.PresetFiles) == 0 {
+	if len(req.Paths) == 0 && len(req.PresetFiles) == 0 && len(req.Items) == 0 {
 		writeErr(w, http.StatusBadRequest, "未选择要传输的文件")
 		return
 	}
@@ -411,8 +448,19 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		req.Conflict = "overwrite"
 	}
 	if req.MirrorContents {
-		if len(req.Paths) != 1 {
+		if len(req.Paths) != 1 && len(req.Items) == 0 {
 			writeErr(w, http.StatusBadRequest, "目录内容镜像需要且只能指定一个源目录")
+			return
+		}
+		req.Compress = false
+	}
+	if len(req.Items) > 0 {
+		if req.Mirror || req.MirrorContents {
+			writeErr(w, http.StatusBadRequest, "传输篮不支持镜像同步")
+			return
+		}
+		if len(req.Items) > 200 {
+			writeErr(w, http.StatusBadRequest, "传输篮单次最多 200 项")
 			return
 		}
 		req.Compress = false
@@ -474,6 +522,34 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		req.Concurrency = clampConcurrency(req.Concurrency)
 	}
 
+	// 传输篮：校验每一项目标路径都在目标目录内且不重复
+	var basketItems []TransferItem
+	if len(req.Items) > 0 {
+		seenDst := map[string]bool{}
+		for _, it := range req.Items {
+			src := strings.TrimSpace(it.Src)
+			dst := path.Clean(strings.TrimSpace(it.Dst))
+			if !strings.HasPrefix(src, "/") || !strings.HasPrefix(dst, "/") || dst == "/" {
+				writeErr(w, http.StatusBadRequest, "传输篮路径不合法")
+				return
+			}
+			inside := strings.HasPrefix(dst, cleanDst+"/")
+			if cleanDst == "/" {
+				inside = strings.HasPrefix(dst, "/")
+			}
+			if !inside {
+				writeErr(w, http.StatusBadRequest, "传输篮目标路径不在目标目录内："+dst)
+				return
+			}
+			if seenDst[dst] {
+				writeErr(w, http.StatusBadRequest, "传输篮存在重复目标："+dst)
+				return
+			}
+			seenDst[dst] = true
+			basketItems = append(basketItems, TransferItem{Src: src, Dst: dst})
+		}
+	}
+
 	opts := TransferOptions{
 		Conflict:       req.Conflict,
 		Concurrency:    req.Concurrency,
@@ -487,10 +563,16 @@ func handleTransferStart(w http.ResponseWriter, r *http.Request) {
 		Move:           req.Move,
 		Mirror:         req.Mirror,
 		MirrorContents: req.MirrorContents,
+		Items:          basketItems,
+		SkipDst:        pathSet(req.SkipDst),
+		KeepDst:        pathSet(req.KeepDst),
 	}
 	pathsCount := len(req.Paths)
 	if len(presetOps) > 0 {
 		pathsCount = len(presetOps)
+	}
+	if len(basketItems) > 0 {
+		pathsCount = len(basketItems)
 	}
 	srcLabel := fmt.Sprintf("%s@%s:%d", srcSess.User, srcSess.Host, srcSess.Port)
 	dstLabel := fmt.Sprintf("%s@%s:%d", dstSess.User, dstSess.Host, dstSess.Port)
@@ -588,6 +670,8 @@ type planner struct {
 	incremental bool
 	mirror      bool
 	excludes    []string
+	skipDst     map[string]bool
+	keepDst     map[string]bool
 	ops         []planOp
 	expected    map[string]bool
 	rootPairs   []rootPair
@@ -661,13 +745,16 @@ func (p *planner) uniqueName(dst string) (string, bool) {
 }
 
 func (p *planner) addSource(src string) {
+	p.addSourceAt(src, path.Join(p.dstDir, path.Base(src)))
+}
+
+// addSourceAt 与 addSource 相同，但目标路径由调用方精确指定（传输篮/自定义目标）。
+func (p *planner) addSourceAt(src, dst string) {
 	fi, err := p.src.Lstat(src)
 	if err != nil {
 		p.addErr("无法读取 %s：%v", src, err)
 		return
 	}
-	base := path.Base(src)
-	dst := path.Join(p.dstDir, base)
 
 	if fi.Mode()&os.ModeSymlink != 0 {
 		target, err := p.src.Stat(src)
@@ -799,6 +886,7 @@ func (p *planner) addDir(src, dst, rel string) {
 }
 
 func (p *planner) addFile(src, dst string, fi os.FileInfo) {
+	origDst := dst
 	existing, err := p.exists(dst)
 	if err != nil {
 		p.addErr("检查目标文件失败 %s：%v", dst, err)
@@ -853,6 +941,14 @@ func (p *planner) addFile(src, dst string, fi os.FileInfo) {
 				p.renamed++
 			}
 		}
+	}
+	// 变更演练中取消的新增/覆盖：不传输但保留目标端现有内容（镜像也不会删除它）
+	if p.skipDst != nil && (p.skipDst[dst] || p.skipDst[origDst]) {
+		p.skipped++
+		p.expect(dst)
+		p.expect(origDst)
+		p.ops = append(p.ops, planOp{kind: opSkip, src: src, dst: dst, size: fi.Size()})
+		return
 	}
 	p.expect(dst)
 	p.ops = append(p.ops, planOp{
@@ -943,16 +1039,20 @@ func partPath(dst string) string {
 	return path.Join(path.Dir(dst), "."+path.Base(dst)+".filebridge-part")
 }
 
-// renameOverwrite 原子覆盖重命名，优先使用 posix-rename 扩展，不支持时退化为先删后改。
-func renameOverwrite(c *sftp.Client, old, new string) error {
-	if err := preserve(c, new, false); err != nil {
-		return err
+// renameOverwrite 原子覆盖重命名，优先使用 posix-rename 扩展，不支持时退化为先删后改；返回旧文件备份 ID（无旧文件时为空）。
+func renameOverwrite(c *sftp.Client, old, new string) (string, error) {
+	backupID, err := preserveID(c, new, false)
+	if err != nil {
+		return "", err
 	}
 	if err := c.PosixRename(old, new); err == nil {
-		return nil
+		return backupID, nil
 	}
 	_ = c.Remove(new)
-	return c.Rename(old, new)
+	if err := c.Rename(old, new); err != nil {
+		return "", err
+	}
+	return backupID, nil
 }
 
 func hashRemote(c *sftp.Client, p string, buf []byte) (string, error) {
@@ -1000,6 +1100,8 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 			dstDir:   dstDir,
 			conflict: "overwrite",
 			expected: map[string]bool{},
+			skipDst:  opts.SkipDst,
+			keepDst:  opts.KeepDst,
 		}
 		p.ops = opts.PresetOps
 	} else {
@@ -1012,8 +1114,18 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 			mirror:      opts.Mirror,
 			excludes:    opts.Excludes,
 			expected:    map[string]bool{},
+			skipDst:     opts.SkipDst,
+			keepDst:     opts.KeepDst,
 		}
-		if opts.MirrorContents && len(srcPaths) == 1 {
+		if len(opts.Items) > 0 {
+			for _, it := range opts.Items {
+				if job.isCanceled() {
+					finish("canceled", "已取消")
+					return
+				}
+				p.addSourceAt(srcSess.resolve(it.Src), path.Clean(it.Dst))
+			}
+		} else if opts.MirrorContents && len(srcPaths) == 1 {
 			root := srcSess.resolve(srcPaths[0])
 			fi, err := srcSess.sftpClient.Stat(root)
 			if err != nil || !fi.IsDir() {
@@ -1051,6 +1163,9 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 	for _, op := range p.ops {
 		switch op.kind {
 		case opFile:
+			if opts.SkipDst != nil && opts.SkipDst[op.dst] {
+				continue
+			}
 			totalBytes += op.size
 			files = append(files, op)
 		case opMkdir:
@@ -1133,6 +1248,20 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 			job.addError(fmt.Sprintf("创建目录失败 %s：%v", d, err))
 		}
 	}
+	// 传输篮允许自定义目标子路径：补齐目标文件的上级目录
+	if len(opts.Items) > 0 && len(files) > 0 {
+		seenParent := map[string]bool{}
+		for _, op := range files {
+			pd := path.Dir(op.dst)
+			if seenParent[pd] {
+				continue
+			}
+			seenParent[pd] = true
+			if err := p.dst.MkdirAll(pd); err != nil {
+				job.addError(fmt.Sprintf("创建目录失败 %s：%v", pd, err))
+			}
+		}
+	}
 
 	if len(files) > 0 {
 		workers := opts.Concurrency
@@ -1164,9 +1293,17 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 					}
 					id := nextID()
 					job.startFile(id, op.src, op.size)
-					written, err := copyOneFile(job, id, p.src, p.dst, op, buf, opts)
+					written, backupID, err := copyOneFile(job, id, p.src, p.dst, op, buf, opts)
 					if err == nil {
 						job.finishFile(id, op, written, nil)
+						item := UndoItem{Dst: op.dst, Src: op.src, Action: "new", BackupID: backupID, Size: op.size, ModTime: op.modTime.Unix()}
+						if backupID != "" {
+							item.Action = "overwrite"
+						}
+						if item.ModTime == 0 {
+							item.ModTime = time.Now().Unix()
+						}
+						job.addUndo(item)
 						if opts.Move {
 							if rmErr := p.src.Remove(op.src); rmErr != nil {
 								job.addError(fmt.Sprintf("移动删除源文件失败 %s：%v", op.src, rmErr))
@@ -1204,7 +1341,7 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 
 	st := job.snapshot()
 	if opts.Mirror && len(st.Errors) == 0 && len(p.rootPairs) > 0 {
-		deleted := mirrorCleanup(job, p.dst, p.expected, p.rootPairs)
+		deleted := mirrorCleanup(job, p.dst, p.expected, p.rootPairs, p.keepDst)
 		if deleted > 0 {
 			job.update(func(s *TransferState) { s.MirrorDeleted = deleted })
 		}
@@ -1244,8 +1381,26 @@ func cleanupEmptySrcDirs(job *Job, p *planner) {
 	}
 }
 
-// mirrorCleanup 删除目标端不存在于源端预期集合中的文件/目录，返回删除条目数。
-func mirrorCleanup(job *Job, dst *sftp.Client, expected map[string]bool, roots []rootPair) int {
+// mirrorKeep 判断路径是否被“保留”清单保护：本身、其后代或包含被保留项的父目录都不删除。
+func mirrorKeep(keep map[string]bool, p string) bool {
+	if len(keep) == 0 {
+		return false
+	}
+	if keep[p] {
+		return true
+	}
+	if strings.HasPrefix(p, "/") {
+		for k := range keep {
+			if strings.HasPrefix(p, k+"/") || strings.HasPrefix(k, p+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mirrorCleanup 删除目标端不存在于源端预期集合中的文件/目录，返回删除条目数；被 keep 保护的路径会保留（目录会继续清理其中未保护的子项）。
+func mirrorCleanup(job *Job, dst *sftp.Client, expected map[string]bool, roots []rootPair, keep map[string]bool) int {
 	deleted := 0
 	for _, root := range roots {
 		var walk func(dir string)
@@ -1263,10 +1418,18 @@ func mirrorCleanup(job *Job, dst *sftp.Client, expected map[string]bool, roots [
 					if e.Name() == vaultName {
 						continue
 					}
-					if err := preserve(dst, cp, true); err != nil {
+					if mirrorKeep(keep, cp) {
+						if e.IsDir() {
+							walk(cp)
+						}
+						continue
+					}
+					id, err := preserveID(dst, cp, true)
+					if err != nil {
 						job.addError(err.Error())
 					} else {
 						deleted++
+						job.addUndo(UndoItem{Dst: cp, Action: "mirrorDelete", BackupID: id})
 					}
 					continue
 				}
@@ -1334,50 +1497,51 @@ func (j *Job) finishCanceled(id int64) {
 }
 
 // copyOneFile 带重试的单个文件传输：失败自动重试（默认最多重试 2 次），成功后按需做 SHA-256 校验。
-// 返回已计入进度的字节数（含续传偏移量）。
-func copyOneFile(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, opts TransferOptions) (int64, error) {
+// 返回已计入进度的字节数（含续传偏移量）与旧文件备份 ID（覆盖时生成，无则为空）。
+func copyOneFile(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, opts TransferOptions) (int64, string, error) {
 	var counted int64 // 本任务中该文件已计入 DoneBytes 的字节数
 	attempts := maxRetries + 1
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if job.isCanceled() {
-			return counted, errCanceled
+			return counted, "", errCanceled
 		}
-		err := copyAttempt(job, id, src, dst, op, buf, opts.Resume, &counted)
+		backupID, err := copyAttempt(job, id, src, dst, op, buf, opts.Resume, &counted)
 		if err == nil {
 			if opts.Verify {
 				srcHash, herr := hashRemote(src, op.src, buf)
 				if herr != nil {
-					return counted, fmt.Errorf("校验源文件失败：%w", herr)
+					return counted, backupID, fmt.Errorf("校验源文件失败：%w", herr)
 				}
 				dstHash, herr := hashRemote(dst, op.dst, buf)
 				if herr != nil {
-					return counted, fmt.Errorf("校验目标文件失败：%w", herr)
+					return counted, backupID, fmt.Errorf("校验目标文件失败：%w", herr)
 				}
 				if srcHash != dstHash {
-					return counted, fmt.Errorf("SHA-256 校验不一致（源 %s，目标 %s）", srcHash[:12], dstHash[:12])
+					return counted, backupID, fmt.Errorf("SHA-256 校验不一致（源 %s，目标 %s）", srcHash[:12], dstHash[:12])
 				}
 				job.addVerified()
 			}
-			return counted, nil
+			return counted, backupID, nil
 		}
 		if errors.Is(err, errCanceled) || job.isCanceled() {
-			return counted, errCanceled
+			return counted, "", errCanceled
 		}
 		if attempt == attempts {
-			return counted, err
+			return counted, "", err
 		}
 		// 重试前等待，期间可被取消打断
 		select {
 		case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
 		case <-job.cancel:
-			return counted, errCanceled
+			return counted, "", errCanceled
 		}
 	}
-	return counted, nil
+	return counted, "", nil
 }
 
 // copyAttempt 执行一次拷贝尝试：写 .filebridge-part 临时文件，支持从已有临时文件续传，完成后原子改名并保留修改时间。
-func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, resume bool, counted *int64) error {
+// 返回覆盖时生成的旧文件备份 ID（无旧文件或未覆盖时为空）。
+func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byte, resume bool, counted *int64) (string, error) {
 	part := partPath(op.dst)
 
 	offset := int64(0)
@@ -1403,12 +1567,12 @@ func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byt
 
 	rf, err := src.Open(op.src)
 	if err != nil {
-		return fmt.Errorf("打开源文件失败：%w", err)
+		return "", fmt.Errorf("打开源文件失败：%w", err)
 	}
 	defer rf.Close()
 	if offset > 0 {
 		if _, err := rf.Seek(offset, io.SeekStart); err != nil {
-			return fmt.Errorf("定位源文件失败：%w", err)
+			return "", fmt.Errorf("定位源文件失败：%w", err)
 		}
 	}
 
@@ -1418,12 +1582,12 @@ func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byt
 	}
 	wf, err := dst.OpenFile(part, flags)
 	if err != nil {
-		return fmt.Errorf("创建目标文件失败：%w", err)
+		return "", fmt.Errorf("创建目标文件失败：%w", err)
 	}
 	if offset > 0 {
 		if _, err := wf.Seek(offset, io.SeekStart); err != nil {
 			_ = wf.Close()
-			return fmt.Errorf("定位目标文件失败：%w", err)
+			return "", fmt.Errorf("定位目标文件失败：%w", err)
 		}
 	}
 
@@ -1435,17 +1599,18 @@ func copyAttempt(job *Job, id int64, src, dst *sftp.Client, op planOp, buf []byt
 	}
 	closeErr := wf.Close()
 	if copyErr != nil {
-		return copyErr
+		return "", copyErr
 	}
 	if closeErr != nil {
-		return fmt.Errorf("关闭目标文件失败：%w", closeErr)
+		return "", fmt.Errorf("关闭目标文件失败：%w", closeErr)
 	}
 
-	if err := renameOverwrite(dst, part, op.dst); err != nil {
-		return fmt.Errorf("重命名临时文件失败：%w", err)
+	backupID, err := renameOverwrite(dst, part, op.dst)
+	if err != nil {
+		return "", fmt.Errorf("重命名临时文件失败：%w", err)
 	}
 	if !op.modTime.IsZero() {
 		_ = dst.Chtimes(op.dst, op.modTime, op.modTime)
 	}
-	return nil
+	return backupID, nil
 }

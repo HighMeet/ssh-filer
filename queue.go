@@ -59,6 +59,7 @@ func queueWorker() {
 		queuePersist()
 
 		runTransfer(job, job.srcSess, job.dstSess, job.request.Paths, job.dstDir, job.opts)
+		saveUndoRecord(job)
 
 		queueMu.Lock()
 		if queueActive == job {

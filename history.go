@@ -37,6 +37,7 @@ type HistoryRecord struct {
 	MirrorDeleted int             `json:"mirrorDeleted"`
 	Errors        []string        `json:"errors"`
 	FailedFiles   []FailedFile    `json:"failedFiles"`
+	UndoAvailable bool            `json:"undoAvailable"`
 	Request       TransferRequest `json:"request"`
 }
 
@@ -151,6 +152,7 @@ func historyFromJob(job *Job) HistoryRecord {
 		MirrorDeleted: st.MirrorDeleted,
 		Errors:        st.Errors,
 		FailedFiles:   st.FailedFiles,
+		UndoAvailable: job.undoCount() > 0,
 		Request:       req,
 	}
 	if rec.Errors == nil {

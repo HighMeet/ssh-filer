@@ -1139,6 +1139,7 @@
         if (state[other].connected) renderSide(other);
       }
       updateTransferBar();
+      flowOnListLoaded(side);
       return true;
     } catch (err) {
       if (!silent) toast(err.message);
@@ -1282,6 +1283,8 @@
         db.title = dk === 'only' ? '对侧当前目录不存在同名条目' : '对侧存在同名条目，但类型、大小或修改时间不同';
         cell.appendChild(db);
       }
+      const flowBadge = flowMarkBadge(side, e, otherSide);
+      if (flowBadge) cell.appendChild(flowBadge);
       tdName.appendChild(cell);
       tr.appendChild(tdName);
 
@@ -1843,6 +1846,14 @@
       btnF.title = '只重新传输失败的文件到原目标路径（需先连接原机器）';
       btnF.addEventListener('click', function () { rerunHistory(rec, true); });
       actions.appendChild(btnF);
+    }
+    if (rec.undoAvailable) {
+      const btnU = document.createElement('button');
+      btnU.className = 'btn small';
+      btnU.textContent = '撤销…';
+      btnU.title = '预览并撤销这次传输对目标端产生的变更（覆盖项恢复旧版本、新增项移入回收站）';
+      btnU.addEventListener('click', function () { flowUndoPreview(rec); });
+      actions.appendChild(btnU);
     }
     const btnAI = document.createElement('button');
     btnAI.className = 'btn small';
@@ -2623,6 +2634,8 @@
     }
     items.push({ label: '压缩为 zip', fn: function () { compressSelected(side); } });
     items.push({ label: '统计大小', fn: function () { duSelected(side); } });
+    items.push({ label: '加入传输篮', fn: function () { flowAddToBasket(side, entries); } });
+    if (single && single.isDir) items.push({ label: '目录时光机', fn: function () { flowOpenTimeline(side, single); } });
     items.push({ sep: true });
     if (single && !single.isDir) items.push({ label: 'AI 起名', fn: () => openInlineAI('Name', side) });
     items.push({ label: single ? 'AI 按规则改名' : 'AI 批量改名', fn: () => openInlineAI('Rename', side) });
@@ -4997,8 +5010,11 @@ function initProtect() {
   }
   api = async function(url, opts) {
     if (url === '/api/transfer') {
-      const report = await send('check', JSON.parse(opts.body));
-      if (!await choose('传输预检，确认继续？', [['', report]])) throw new Error('已取消传输');
+      const payload = JSON.parse(opts.body);
+      const report = await send('check', payload);
+      const edited = await flowOpenRehearsal(payload, report);
+      if (!edited) throw new Error('已取消传输');
+      opts = Object.assign({}, opts, { body: JSON.stringify(edited) });
     }
     return original(url, opts);
   };
@@ -5601,6 +5617,919 @@ function initOps() {
   };
 }
 
+  // ---------- 工作流增强：传输篮 / 目录配对 / 变更演练 / 传输后标记 / 任务级撤销 / 目录时光机 ----------
+  const FLOW_BASKET_KEY = 'filebridge.basket.v1';
+  const FLOW_PAIRS_KEY = 'desk.dirpairs.v1';
+  const flowMarks = { A: null, B: null };
+  const FLOW_UNDO_LABEL = { overwrite: '覆盖', new: '新增', mirrorDelete: '镜像删除' };
+
+  function flowEl(parent, tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    parent.appendChild(n);
+    return n;
+  }
+
+  // 关闭并移除弹窗（不依赖 dialog 的 close 事件）
+  function flowCloseDialog(d) {
+    try { if (d.open) d.close(); } catch (e) { /* 忽略 */ }
+    if (d.parentNode) d.parentNode.removeChild(d);
+  }
+
+  // Escape / 浏览器取消手势时关闭弹窗
+  function flowBindEscape(d) {
+    d.addEventListener('cancel', function (ev) { ev.preventDefault(); flowCloseDialog(d); });
+  }
+
+  function flowFinalDst(dir, rel) {
+    return joinRemotePath(dir, String(rel || '').trim().replace(/^\/+/, ''));
+  }
+
+  function flowRelError(rel) {
+    const r = String(rel || '').trim();
+    if (!r || r.startsWith('/') || r.split('/').some(function (seg) { return seg === '' || seg === '.' || seg === '..'; })) {
+      return '目标相对路径不合法';
+    }
+    return '';
+  }
+
+  function flowSessionByKey(key) {
+    const seen = new Set();
+    const list = state.sessions.A.concat(state.sessions.B, [state.A, state.B]);
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      if (s.connected && s.connKey === key) return s;
+    }
+    return null;
+  }
+
+  // ----- 传输篮 -----
+  function flowBasketLoad() {
+    const v = readStore(FLOW_BASKET_KEY, []);
+    return Array.isArray(v) ? v.filter(function (x) { return x && typeof x.src === 'string' && typeof x.connKey === 'string'; }) : [];
+  }
+
+  function flowBasketSave(list) {
+    writeStore(FLOW_BASKET_KEY, list);
+    flowRenderBasketBadge();
+  }
+
+  function flowRenderBasketBadge() {
+    const badge = document.getElementById('basketBadge');
+    if (!badge) return;
+    const n = flowBasketLoad().length;
+    badge.textContent = String(n);
+    badge.classList.toggle('hidden', n === 0);
+  }
+
+  function flowAddToBasket(side, entries) {
+    const s = state[side];
+    if (!s.connected) { toast('请先连接该机器'); return; }
+    const list = flowBasketLoad();
+    const label = connKeyOf(s.info);
+    let added = 0;
+    entries.forEach(function (e) {
+      if (list.some(function (x) { return x.connKey === label && x.src === e.path; })) return;
+      list.push({ connKey: label, label: label, src: e.path, name: e.name, isDir: !!e.isDir, size: e.size || 0, rel: e.name, sel: true });
+      added++;
+    });
+    flowBasketSave(list);
+    toast(added ? '已加入传输篮 ' + added + ' 项（共 ' + list.length + ' 项）' : '所选项已在传输篮中');
+  }
+
+  function flowOpenBasket() {
+    const old = document.querySelector('dialog.flow-basket');
+    if (old) old.remove();
+    const d = document.createElement('dialog');
+    d.className = 'flow-dialog flow-basket';
+    const head = flowEl(d, 'div', 'flow-head');
+    flowEl(head, 'strong', '', '传输篮');
+    flowEl(head, 'span', 'muted', '跨目录收集，统一发送');
+    const closeBtn = flowEl(head, 'button', 'btn small', '关闭');
+    closeBtn.onclick = function () { flowCloseDialog(d); };
+    flowBindEscape(d);
+
+    const top = flowEl(d, 'div', 'flow-basket-top');
+    flowEl(top, 'span', 'muted', '发送到 ');
+    const sideSel = flowEl(top, 'select');
+    [['A', '左侧'], ['B', '右侧']].forEach(function (x) {
+      const o = document.createElement('option');
+      o.value = x[0];
+      o.textContent = x[1] + '（' + x[0] + '）';
+      sideSel.appendChild(o);
+    });
+    flowEl(top, 'span', 'muted', ' 目标目录 ');
+    const dirInput = flowEl(top, 'input', 'flow-dir-input');
+    dirInput.placeholder = '绝对路径，如 /data/app';
+    const hint = flowEl(top, 'span', 'muted flow-hint');
+
+    const listBox = flowEl(d, 'div', 'flow-basket-list');
+    const foot = flowEl(d, 'div', 'flow-foot');
+    const info = flowEl(foot, 'span', 'muted flow-info');
+    const clearBtn = flowEl(foot, 'button', 'btn small danger', '清空传输篮');
+    const sendBtn = flowEl(foot, 'button', 'btn primary', '发送选中项');
+
+    let items = flowBasketLoad();
+    let targetSide = state.activeSide === 'A' ? 'B' : 'A';
+    if (!state[targetSide].connected && state[state.activeSide] && state[state.activeSide].connected) targetSide = state.activeSide;
+    sideSel.value = targetSide;
+    dirInput.value = state[targetSide].path || '';
+
+    let targetListing = null;
+    let targetListErr = '';
+    let rowCtrls = [];
+
+    function countsFor(dst, skipIt) {
+      let n = 0;
+      items.forEach(function (x) {
+        if (x === skipIt || x.sel === false) return;
+        if (flowRelError(x.rel)) return;
+        if (flowFinalDst(dirInput.value.trim() || '/', x.rel) === dst) n++;
+      });
+      return n;
+    }
+
+    function refreshRowStatuses() {
+      rowCtrls.forEach(function (c) { c.eval(); });
+      syncFoot();
+    }
+
+    function renderRows() {
+      listBox.innerHTML = '';
+      rowCtrls = [];
+      if (!items.length) {
+        flowEl(listBox, 'div', 'muted empty-tip', '传输篮为空：在文件列表勾选后点“加篮”，或在右键菜单选择“加入传输篮”。');
+        syncFoot();
+        return;
+      }
+      items.forEach(function (it) {
+        const row = flowEl(listBox, 'div', 'flow-basket-row');
+        const cb = flowEl(row, 'input');
+        cb.type = 'checkbox';
+        cb.checked = it.sel !== false;
+        const main = flowEl(row, 'div', 'flow-basket-main');
+        const line1 = flowEl(main, 'div', 'flow-basket-line');
+        const nameEl = flowEl(line1, 'strong', '', (it.isDir ? '目录 ' : '') + it.name);
+        nameEl.title = it.src;
+        const srcEl = flowEl(line1, 'span', 'muted flow-basket-src', it.label + ':' + it.src);
+        srcEl.title = it.label + ':' + it.src;
+        const line2 = flowEl(main, 'div', 'flow-basket-target');
+        flowEl(line2, 'span', 'muted', '→ ');
+        const relInput = flowEl(line2, 'input', 'flow-rel-input');
+        relInput.value = it.rel || it.name;
+        relInput.placeholder = '目标相对路径，如 conf/app.conf';
+        relInput.spellcheck = false;
+        const status = flowEl(line2, 'span', 'flow-basket-status');
+        const removeBtn = flowEl(line2, 'button', 'btn small', '移除');
+        removeBtn.type = 'button';
+        removeBtn.onclick = function () {
+          items.splice(items.indexOf(it), 1);
+          flowBasketSave(items);
+          renderRows();
+        };
+        cb.onchange = function () {
+          it.sel = cb.checked;
+          refreshRowStatuses();
+        };
+        relInput.oninput = function () {
+          it.rel = relInput.value;
+          refreshRowStatuses();
+        };
+        function evaluate() {
+          status.className = 'flow-basket-status';
+          if (!cb.checked) { status.textContent = '不发送'; status.classList.add('muted'); return; }
+          const err = flowRelError(relInput.value);
+          if (err) { status.textContent = err; status.classList.add('bad'); return; }
+          const dir = dirInput.value.trim() || '/';
+          const dst = flowFinalDst(dir, relInput.value);
+          if (countsFor(dst, it) > 0) { status.textContent = '与篮内其他项目标重复'; status.classList.add('bad'); return; }
+          const targetSess = state[targetSide];
+          if (targetSess && targetSess.connected && targetSess.connKey === it.connKey && dst === it.src) {
+            status.textContent = '源与目标是同一路径';
+            status.classList.add('bad');
+            return;
+          }
+          if (targetListErr) { status.textContent = '目标目录不可用：' + targetListErr; status.classList.add('bad'); return; }
+          if (targetListing) {
+            const relRaw = String(relInput.value).trim();
+            if (relRaw.indexOf('/') !== -1) {
+              status.textContent = '目标子目录（同名冲突在传输演练中确认）';
+              status.classList.add('muted');
+              return;
+            }
+            const name = dst.slice(dst.lastIndexOf('/') + 1);
+            const ex = targetListing.get(name);
+            if (ex) {
+              const typeClash = !!ex.isDir !== !!it.isDir;
+              status.textContent = typeClash ? '同名冲突（类型不同）' : '同名冲突（按重名策略处理）';
+              status.classList.add('warn');
+              return;
+            }
+            status.textContent = '无冲突';
+            status.classList.add('ok');
+          }
+        }
+        rowCtrls.push({ eval: evaluate });
+      });
+      refreshRowStatuses();
+    }
+
+    function syncFoot() {
+      const s = state[targetSide];
+      hint.textContent = s && s.connected ? '目标机器：' + connKeyOf(s.info) : '请先连接' + sideName(targetSide) + '主机';
+      if (s && s.connected && dirInput.value.trim() !== (state[targetSide].path || '') && !targetListing && !targetListErr) {
+        // 正在检查新目录
+      }
+      const n = items.filter(function (x) { return x.sel !== false; }).length;
+      info.textContent = '已选 ' + n + ' / ' + items.length + ' 项' + (targetListErr ? ' · ' + targetListErr : '');
+      sendBtn.disabled = !(s && s.connected) || n === 0;
+      sendBtn.textContent = '发送选中项（' + n + '）';
+    }
+
+    function refreshTargetListing() {
+      targetListing = null;
+      targetListErr = '';
+      const s = state[targetSide];
+      const dir = dirInput.value.trim();
+      if (!s || !s.connected || !dir) { refreshRowStatuses(); return; }
+      const sid = s.sid;
+      api('/api/list?' + new URLSearchParams({ sid: sid, path: dir })).then(function (data) {
+        const cur = state[targetSide];
+        if (!cur || cur.sid !== sid || dirInput.value.trim() !== dir) return;
+        targetListing = new Map((data.entries || []).map(function (e) { return [e.name, e]; }));
+        refreshRowStatuses();
+      }).catch(function (err) {
+        const cur = state[targetSide];
+        if (!cur || cur.sid !== sid || dirInput.value.trim() !== dir) return;
+        targetListErr = err.message || '无法读取目标目录';
+        refreshRowStatuses();
+      });
+    }
+
+    sideSel.onchange = function () {
+      targetSide = sideSel.value;
+      dirInput.value = state[targetSide].path || '';
+      renderRows();
+      refreshTargetListing();
+    };
+    dirInput.onchange = function () { refreshTargetListing(); };
+    clearBtn.onclick = function () {
+      if (!items.length) return;
+      if (!window.confirm('确定清空传输篮中的 ' + items.length + ' 项吗？')) return;
+      items = [];
+      flowBasketSave(items);
+      renderRows();
+    };
+    sendBtn.onclick = async function () {
+      const dstSess = state[targetSide];
+      if (!dstSess || !dstSess.connected) { toast('请先连接目标侧主机'); return; }
+      const dir = dirInput.value.trim();
+      if (!dir) { toast('请填写目标目录'); return; }
+      const chosen = items.filter(function (x) { return x.sel !== false; });
+      if (!chosen.length) { toast('请先勾选要发送的项目'); return; }
+      for (let i = 0; i < chosen.length; i++) {
+        const it = chosen[i];
+        const err = flowRelError(it.rel);
+        if (err) { toast(it.name + '：' + err); return; }
+        const dst = flowFinalDst(dir, it.rel);
+        let dup = false;
+        for (let j = 0; j < chosen.length; j++) {
+          if (j !== i && flowFinalDst(dir, chosen[j].rel) === dst) dup = true;
+        }
+        if (dup) { toast('传输篮内存在重复目标路径：' + dst); return; }
+        if (dstSess.connKey === it.connKey && dst === it.src) { toast('源与目标是同一路径：' + dst); return; }
+      }
+      const groups = new Map();
+      const chosenDst = new Map();
+      for (let i = 0; i < chosen.length; i++) {
+        const it = chosen[i];
+        const ss = flowSessionByKey(it.connKey);
+        if (!ss) { toast('请先重新连接源主机：' + it.label); return; }
+        let g = groups.get(ss.sid);
+        if (!g) { g = { sid: ss.sid, label: it.label, items: [] }; groups.set(ss.sid, g); }
+        const dst = flowFinalDst(dir, it.rel);
+        g.items.push({ src: it.src, dst: dst });
+        chosenDst.set(it, dst);
+      }
+      flowCloseDialog(d);
+      const submitted = new Set();
+      let okCount = 0;
+      for (const grp of groups.values()) {
+        const payload = {
+          srcSid: grp.sid,
+          dstSid: dstSess.sid,
+          dstDir: dir,
+          conflict: g.conflict.value,
+          concurrency: Number(g.concurrency.value) || 4,
+          resume: g.optResume.checked,
+          incremental: g.optIncremental.checked,
+          verify: g.optVerify.checked,
+          compress: false,
+          excludes: [],
+          limitKBps: effectiveLimitKBps(),
+          move: false,
+          mirror: false,
+          items: grp.items,
+        };
+        try {
+          const data = await api('/api/transfer', { method: 'POST', body: JSON.stringify(payload) });
+          okCount++;
+          trackSubmittedJob(data);
+          chosen.forEach(function (it) {
+            const dst = chosenDst.get(it);
+            if (dst && grp.items.some(function (x) { return x.dst === dst && x.src === it.src; })) {
+              submitted.add(it.connKey + '\u0000' + it.src);
+            }
+          });
+        } catch (err) {
+          toast('提交传输失败：' + err.message);
+          break;
+        }
+      }
+      if (submitted.size) {
+        const remain = flowBasketLoad().filter(function (it) { return !submitted.has(it.connKey + '\u0000' + it.src); });
+        flowBasketSave(remain);
+      }
+      if (okCount) {
+        ['A', 'B'].forEach(function (k) {
+          if (state[k].connected && state[k].info && connKeyOf(state[k].info) === connKeyOf(dstSess.info)) {
+            loadList(k, state[k].path);
+          }
+        });
+      }
+    };
+
+    d.addEventListener('close', function () { d.remove(); });
+    document.body.appendChild(d);
+    renderRows();
+    refreshTargetListing();
+    d.showModal();
+  }
+
+  // ----- 目录配对 -----
+  function flowInitPairs() {
+    const panel = document.getElementById('dirPairsPanel');
+    if (!panel) return;
+    function applyPair(pair) {
+      for (const side of ['A', 'B']) {
+        const spec = pair[side];
+        if (!spec || !spec.connKey) { toast('配对数据不完整'); return; }
+        const pool = state.sessions[side].slice();
+        if (pool.indexOf(state[side]) < 0) pool.push(state[side]);
+        const target = pool.find(function (s) { return s && s.connected && s.connKey === spec.connKey; });
+        if (!target) { toast('请先连接' + sideName(side) + '：' + spec.connKey); return; }
+        const list = state.sessions[side];
+        if (state[side] !== target && list.indexOf(target) >= 0) {
+          state.activeIdx[side] = list.indexOf(target);
+          state[side] = target;
+          syncPaneDom(side);
+          saveTabs(side);
+        }
+        loadList(side, spec.path || '/');
+      }
+      toast('已同时打开目录配对：' + pair.name);
+    }
+    function render() {
+      panel.innerHTML = '';
+      const saveBtn = flowEl(panel, 'button', 'btn small', '保存当前左右目录为配对');
+      saveBtn.type = 'button';
+      saveBtn.onclick = function () {
+        if (!state.A.connected || !state.B.connected) { toast('请先连接左右两侧'); return; }
+        const list = readStore(FLOW_PAIRS_KEY, []);
+        const name = window.prompt('给这对目录起个名字（例如：测试环境发布）', '配对 ' + (list.length + 1));
+        if (name === null) return;
+        const nm = name.trim();
+        if (!nm) { toast('名称不能为空'); return; }
+        list.unshift({
+          id: String(Date.now()) + '-' + Math.random().toString(36).slice(2, 6),
+          name: nm,
+          A: { connKey: state.A.connKey, path: state.A.path },
+          B: { connKey: state.B.connKey, path: state.B.path },
+        });
+        writeStore(FLOW_PAIRS_KEY, list.slice(0, 20));
+        render();
+        toast('已保存目录配对：' + nm);
+      };
+      const list = readStore(FLOW_PAIRS_KEY, []);
+      if (!Array.isArray(list) || !list.length) {
+        flowEl(panel, 'p', 'muted', '把当前左右目录保存为一对，下次点一下两侧同时打开。');
+        return;
+      }
+      list.forEach(function (pair) {
+        const row = flowEl(panel, 'div', 'flow-pair-row');
+        const open = flowEl(row, 'button', 'btn small flow-pair-open', pair.name);
+        open.type = 'button';
+        open.title = pair.A.connKey + ':' + pair.A.path + '  ↔  ' + pair.B.connKey + ':' + pair.B.path;
+        open.onclick = function () {
+          const dd = panel.closest('details');
+          if (dd) dd.open = false;
+          applyPair(pair);
+        };
+        const del = flowEl(row, 'button', 'btn small', '删');
+        del.type = 'button';
+        del.title = '删除这个配对';
+        del.onclick = function () {
+          writeStore(FLOW_PAIRS_KEY, readStore(FLOW_PAIRS_KEY, []).filter(function (x) { return x.id !== pair.id; }));
+          render();
+        };
+      });
+      flowEl(panel, 'small', 'muted', '点击名称同时打开两侧目录');
+    }
+    render();
+  }
+
+  // ----- 变更演练 -----
+  function flowDiffText(oldTxt, newTxt) {
+    const a = oldTxt.match(/[^\n]*\n|[^\n]+$/g) || [];
+    const b = newTxt.match(/[^\n]*\n|[^\n]+$/g) || [];
+    const n = a.length, m = b.length;
+    if (n > 1000 || m > 1000 || n * m > 640000) return '文件行数过多，已跳过逐行差异，请直接查看两侧文件';
+    const dp = [];
+    for (let i = 0; i <= n; i++) dp.push(new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const out = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) { out.push([' ', a[i]]); i++; j++; }
+      else if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) { out.push(['+', b[j]]); j++; }
+      else { out.push(['-', a[i]]); i++; }
+    }
+    const changed = [];
+    out.forEach(function (x, idx) { if (x[0] !== ' ') changed.push(idx); });
+    let picked;
+    if (out.length <= 400) {
+      picked = out.map(function (x, idx) { return idx; });
+    } else {
+      const set = new Set();
+      changed.forEach(function (idx) {
+        for (let k = Math.max(0, idx - 1); k <= Math.min(out.length - 1, idx + 1); k++) set.add(k);
+      });
+      picked = Array.from(set).sort(function (x, y) { return x - y; });
+    }
+    let text = '--- 目标端当前（传输前）\n+++ 源端内容（传输后）\n';
+    if (!changed.length) return text + '（内容完全相同）';
+    let last = -1;
+    picked.forEach(function (idx) {
+      if (last !== -1 && idx > last + 1) text += '  …\n';
+      const mark = out[idx][0];
+      text += (mark === ' ' ? '  ' : mark + ' ') + out[idx][1].replace(/\r?\n$/, '') + '\n';
+      last = idx;
+    });
+    return text;
+  }
+
+  function flowOpenRehearsal(payload, report) {
+    return new Promise(function (resolve) {
+      if (!report || typeof report !== 'object' || !Array.isArray(report.groups)) {
+        const ok = window.confirm('传输预检：\n' + String(report || '') + '\n\n确认继续？');
+        resolve(ok ? payload : null);
+        return;
+      }
+      const d = document.createElement('dialog');
+      d.className = 'flow-dialog flow-rehearsal';
+      let settled = false;
+      d.addEventListener('close', function () {
+        if (!settled) { settled = true; resolve(null); }
+        d.remove();
+      });
+      const head = flowEl(d, 'div', 'flow-head');
+      flowEl(head, 'strong', '', '传输演练 · 确认本次变更');
+      flowEl(head, 'span', 'muted', fmtTime(Math.floor(Date.now() / 1000)));
+      const summary = flowEl(d, 'pre', 'flow-summary', report.summary || '');
+      const groupsBox = flowEl(d, 'div', 'flow-groups');
+      const controls = [];
+      const prefix = report.dstDir === '/' ? '/' : report.dstDir + '/';
+      function relPath(dst) {
+        return dst.indexOf(prefix) === 0 ? dst.slice(prefix.length) : dst;
+      }
+      function isSelectable(kind) { return kind === 'add' || kind === 'overwrite' || kind === 'delete'; }
+      function addGroup(grp) {
+        const selectable = isSelectable(grp.kind);
+        const box = flowEl(groupsBox, 'details', 'flow-group kind-' + grp.kind);
+        box.open = selectable;
+        const sum = flowEl(box, 'summary', 'flow-group-head');
+        let groupCb = null;
+        if (selectable) {
+          groupCb = flowEl(sum, 'input');
+          groupCb.type = 'checkbox';
+          groupCb.checked = true;
+          groupCb.onclick = function (ev) { ev.stopPropagation(); };
+        }
+        flowEl(sum, 'strong', '', grp.label);
+        flowEl(sum, 'span', 'muted flow-group-count', '（' + grp.items.length + ' 项）');
+        const list = flowEl(box, 'div', 'flow-group-items');
+        const local = [];
+        grp.items.forEach(function (item) {
+          const row = flowEl(list, 'div', 'flow-item');
+          let cb = null;
+          if (selectable) {
+            cb = flowEl(row, 'input');
+            cb.type = 'checkbox';
+            cb.checked = true;
+            controls.push({ item: item, group: grp, cb: cb, checked: function () { return cb.checked; } });
+            cb.addEventListener('change', sync);
+            local.push(cb);
+          }
+          const main = flowEl(row, 'div', 'flow-item-main');
+          const pathEl = flowEl(main, 'div', 'flow-item-path', relPath(item.dst));
+          pathEl.title = item.dst;
+          let meta = '';
+          if (grp.kind === 'overwrite') {
+            meta = fmtBytes(item.size) + ' ← 旧 ' + fmtBytes(item.oldSize || 0) + (item.oldModTime ? '（' + fmtTime(item.oldModTime) + '）' : '');
+          } else if (grp.kind === 'add') {
+            meta = fmtBytes(item.size);
+          } else if (grp.kind === 'delete') {
+            meta = (item.isDir ? '目录 ' : '') + (item.isDir ? '' : fmtBytes(item.size)) + ' · 会移入目标端回收站';
+          } else if (grp.kind === 'skip') {
+            meta = (item.reason || '已跳过') + (item.src ? ' · 源 ' + item.src : '');
+          } else if (grp.kind === 'mkdir') {
+            meta = '目录';
+          }
+          if (meta) flowEl(main, 'div', 'muted flow-item-meta', meta);
+          if (grp.kind === 'overwrite' && item.size <= 512 * 1024 && (!item.oldSize || item.oldSize <= 512 * 1024)) {
+            const diffBtn = flowEl(row, 'button', 'btn small', '查看差异');
+            diffBtn.type = 'button';
+            diffBtn.onclick = async function () {
+              let box = row.querySelector('.flow-diff');
+              if (box) { box.remove(); diffBtn.textContent = '查看差异'; return; }
+              box = flowEl(row, 'pre', 'flow-diff', '加载差异中…');
+              diffBtn.textContent = '收起差异';
+              try {
+                const res = await Promise.all([
+                  api('/api/text?' + new URLSearchParams({ sid: payload.dstSid, path: item.dst })),
+                  api('/api/text?' + new URLSearchParams({ sid: payload.srcSid, path: item.src })),
+                ]);
+                const bad = function (r) { return r.binary || typeof r.content !== 'string' || r.size > 512 * 1024; };
+                if (bad(res[0]) || bad(res[1])) {
+                  box.textContent = '仅支持 512 KiB 以内的文本文件查看逐行差异';
+                } else {
+                  box.textContent = flowDiffText(res[0].content, res[1].content);
+                }
+              } catch (err) {
+                box.textContent = '读取差异失败：' + err.message;
+              }
+            };
+          }
+        });
+        if (groupCb) {
+          groupCb.onchange = function () {
+            local.forEach(function (cb) { cb.checked = groupCb.checked; });
+            sync();
+          };
+        }
+      }
+      (report.groups || []).forEach(addGroup);
+      if (!(report.groups || []).length) {
+        flowEl(groupsBox, 'div', 'muted empty-tip', '本次操作不会新增、覆盖或删除任何文件。');
+      }
+      if (payload.move) {
+        flowEl(groupsBox, 'div', 'flow-warn', '移动模式：以下文件传输成功后会删除源端对应文件。');
+      }
+      const foot = flowEl(d, 'div', 'flow-foot');
+      const info = flowEl(foot, 'span', 'muted flow-info');
+      const cancelBtn = flowEl(foot, 'button', 'btn small', '取消');
+      cancelBtn.onclick = function () {
+        if (!settled) { settled = true; resolve(null); }
+        flowCloseDialog(d);
+      };
+      d.addEventListener('cancel', function (ev) {
+        ev.preventDefault();
+        if (!settled) { settled = true; resolve(null); }
+        flowCloseDialog(d);
+      });
+      const okBtn = flowEl(foot, 'button', 'btn primary', '确认执行');
+      function selection() {
+        const skipDst = [], keepDst = [];
+        let count = 0;
+        controls.forEach(function (c) {
+          if (c.checked()) { count++; return; }
+          if (c.group.kind === 'delete') keepDst.push(c.item.dst);
+          else skipDst.push(c.item.dst);
+        });
+        return { skipDst: skipDst, keepDst: keepDst, count: count };
+      }
+      function sync() {
+        const sel = selection();
+        okBtn.textContent = controls.length ? '确认执行（' + sel.count + '/' + controls.length + ' 项）' : '确认执行';
+        okBtn.disabled = controls.length > 0 && sel.count === 0;
+        const skipped = sel.skipDst.length + sel.keepDst.length;
+        info.textContent = skipped ? '未勾选的 ' + skipped + ' 项不会执行' : '';
+      }
+      okBtn.onclick = function () {
+        const sel = selection();
+        if (controls.length > 0 && sel.count === 0) { toast('请至少保留一项变更，或点取消放弃传输'); return; }
+        settled = true;
+        const out = Object.assign({}, payload);
+        if (sel.skipDst.length) out.skipDst = sel.skipDst;
+        if (sel.keepDst.length) out.keepDst = sel.keepDst;
+        flowCloseDialog(d);
+        resolve(out);
+      };
+      sync();
+      document.body.appendChild(d);
+      d.showModal();
+    });
+  }
+
+  // ----- 上次传输后发生了什么（目标端文件列表标记） -----
+  function flowOnListLoaded(side) {
+    const s = state[side];
+    if (!s.connected || !s.sid) { flowMarks[side] = null; return; }
+    const sid = s.sid, dir = s.path;
+    api('/api/transfer/recent?' + new URLSearchParams({ sid: sid, dir: dir })).then(function (data) {
+      const cur = state[side];
+      if (!cur.connected || cur.sid !== sid || cur.path !== dir) return;
+      const rec = data && data.record;
+      if (!rec) {
+        if (flowMarks[side]) { flowMarks[side] = null; renderSide(side); }
+        return;
+      }
+      const map = new Map();
+      (rec.items || []).forEach(function (it) { map.set(it.dst, it); });
+      const prev = flowMarks[side];
+      flowMarks[side] = { sid: sid, dir: dir, jobId: rec.jobId, finishedAt: rec.finishedAt, map: map };
+      if (!prev || prev.sid !== sid || prev.dir !== dir || prev.jobId !== rec.jobId) renderSide(side);
+    }).catch(function () { /* 忽略标记查询失败 */ });
+  }
+
+  function flowMarkBadge(side, e, otherSide) {
+    const fm = flowMarks[side];
+    if (!fm) return null;
+    const cur = state[side];
+    if (!cur || fm.sid !== cur.sid || fm.dir !== cur.path) return null;
+    const item = fm.map.get(e.path);
+    if (item) {
+      const b = document.createElement('span');
+      if (!e.isDir && e.size === item.size && Math.abs((e.modTime || 0) - (item.modTime || 0)) <= 2) {
+        b.className = 'flow-badge updated';
+        b.textContent = '本次传输更新';
+        b.title = '该文件由最近一次传输写入（' + fmtTime(fm.finishedAt) + '），之后未再变化';
+      } else {
+        b.className = 'flow-badge rechanged';
+        b.textContent = '传输后又被修改';
+        b.title = '该文件由最近一次传输写入（' + fmtTime(fm.finishedAt) + '），但之后大小或修改时间已变化';
+      }
+      return b;
+    }
+    const other = state[otherSide];
+    if (other && other.connected && Array.isArray(other.entries) && !other.entries.some(function (x) { return x.name === e.name; })) {
+      const b = document.createElement('span');
+      b.className = 'flow-badge onlytarget';
+      b.textContent = '仅目标端存在';
+      b.title = '对侧当前目录没有同名条目，也不在最近一次传输的写入清单中';
+      return b;
+    }
+    return null;
+  }
+
+  // ----- 任务级撤销 -----
+  async function flowUndoPreview(rec) {
+    if (!rec || !rec.id) return;
+    const dstSide = findPaneByLabel(rec.dstLabel);
+    if (!dstSide) { toast('请先连接目标机 ' + rec.dstLabel + ' 再撤销'); return; }
+    const sid = state[dstSide].sid;
+    let data;
+    try {
+      data = await api('/api/undo', { method: 'POST', body: JSON.stringify({ action: 'preview', jobId: rec.id, sid: sid }) });
+    } catch (err) { toast(err.message); return; }
+    const d = document.createElement('dialog');
+    d.className = 'flow-dialog flow-undo';
+    const head = flowEl(d, 'div', 'flow-head');
+    flowEl(head, 'strong', '', '撤销任务预览 · ' + fmtTime(rec.finishedAt || rec.createdAt));
+    flowEl(head, 'span', 'muted', (data.srcLabel || '') + ' → ' + (data.dstLabel || ''));
+    const closeBtn = flowEl(head, 'button', 'btn small', '关闭');
+    closeBtn.onclick = function () { flowCloseDialog(d); };
+    flowBindEscape(d);
+    flowEl(d, 'div', 'muted flow-note', '目标目录：' + data.dstDir + '。覆盖项会用备份恢复旧版本（恢复前仍会备份当前文件）；新增项会移入目标端回收站，可再找回。');
+    if (data.mode === 'move') flowEl(d, 'div', 'flow-warn', '移动模式：源端已删除的文件不在撤销范围内，这里只处理目标端。');
+    const items = data.items || [];
+    const counts = data.counts || {};
+    flowEl(d, 'div', 'flow-undo-counts',
+      '可恢复 ' + ((counts.restorable || 0) + (counts.remove || 0)) + ' 项 · 需确认 ' + (counts.modified || 0) + ' 项 · 已不存在 ' + (counts.gone || 0) + ' 项 · 不可恢复 ' + ((counts.nobackup || 0) + (counts.conflict || 0)) + ' 项');
+    const box = flowEl(d, 'div', 'flow-undo-list');
+    const checks = [];
+    if (!items.length) flowEl(box, 'div', 'muted empty-tip', '该任务已全部撤销或没有可撤销项');
+    items.forEach(function (it) {
+      const row = flowEl(box, 'div', 'flow-undo-row status-' + it.status);
+      const cb = flowEl(row, 'input');
+      cb.type = 'checkbox';
+      cb.checked = !!it.default;
+      cb.disabled = !it.selectable;
+      const main = flowEl(row, 'div', 'flow-undo-main');
+      flowEl(main, 'div', 'flow-undo-path', it.dst);
+      flowEl(main, 'div', 'muted flow-undo-label', (FLOW_UNDO_LABEL[it.action] || it.action) + ' · ' + it.label);
+      checks.push({ it: it, cb: cb });
+    });
+    const foot = flowEl(d, 'div', 'flow-foot');
+    const info = flowEl(foot, 'span', 'muted flow-info', '传输后又被修改的文件默认不勾选');
+    const cancelBtn = flowEl(foot, 'button', 'btn small', '取消');
+    cancelBtn.onclick = function () { flowCloseDialog(d); };
+    const applyBtn = flowEl(foot, 'button', 'btn primary', '执行撤销');
+    function picked() {
+      const ids = [];
+      checks.forEach(function (c) { if (c.cb.checked && !c.cb.disabled) ids.push(c.it.dst); });
+      return ids;
+    }
+    function sync() {
+      const ids = picked();
+      applyBtn.disabled = ids.length === 0;
+      applyBtn.textContent = '执行撤销（' + ids.length + ' 项）';
+    }
+    box.addEventListener('change', sync);
+    sync();
+    applyBtn.onclick = async function () {
+      const ids = picked();
+      if (!ids.length) return;
+      applyBtn.disabled = true;
+      applyBtn.textContent = '撤销中…';
+      try {
+        const res = await api('/api/undo', { method: 'POST', body: JSON.stringify({ action: 'apply', jobId: rec.id, sid: sid, ids: ids }) });
+        const failed = (res.results || []).filter(function (x) { return !x.ok; });
+        toast('已撤销 ' + res.done + ' 项' + (failed.length ? '，' + failed.length + ' 项失败' : '') + (res.remaining ? '，剩余 ' + res.remaining + ' 项可再次撤销' : ''));
+        if (failed.length) window.alert('以下项目撤销失败：\n' + failed.map(function (x) { return x.dst + '：' + x.message; }).join('\n'));
+        flowCloseDialog(d);
+        ['A', 'B'].forEach(function (k) {
+          if (state[k].connected && state[k].info && connKeyOf(state[k].info) === rec.dstLabel) loadList(k, state[k].path);
+        });
+        fetchHistory();
+      } catch (err) {
+        toast('撤销失败：' + err.message);
+        applyBtn.disabled = false;
+        sync();
+      }
+    };
+    d.addEventListener('close', function () { d.remove(); });
+    document.body.appendChild(d);
+    d.showModal();
+  }
+
+  // ----- 目录时光机 -----
+  async function flowOpenTimeline(side, entry) {
+    const s = state[side];
+    if (!s.connected) { toast('请先连接该机器'); return; }
+    let data;
+    try {
+      data = await api('/api/protect', { method: 'POST', body: JSON.stringify({ action: 'timeline', sid: s.sid, dir: entry.path }) });
+    } catch (err) { toast('读取目录时光机失败：' + err.message); return; }
+    const entries = data.entries || [];
+    const current = data.current || {};
+    const times = Array.from(new Set(entries.map(function (e) { return e.time; }).filter(function (t) { return t > 0; }))).sort(function (a, b) { return a - b; });
+    const d = document.createElement('dialog');
+    d.className = 'flow-dialog flow-timeline';
+    const head = flowEl(d, 'div', 'flow-head');
+    flowEl(head, 'strong', '', '目录时光机 · ' + entry.name);
+    flowEl(head, 'span', 'muted', entry.path);
+    const closeBtn = flowEl(head, 'button', 'btn small', '关闭');
+    closeBtn.onclick = function () { flowCloseDialog(d); };
+    d.addEventListener('close', function () { d.remove(); });
+    flowBindEscape(d);
+    if (!times.length) {
+      flowEl(d, 'p', 'muted', '该目录暂无历史版本快照。覆盖已存在的文件时会在保护目录自动保存旧版本，之后即可在这里按时间查看和对比。');
+      document.body.appendChild(d);
+      d.showModal();
+      return;
+    }
+    flowEl(d, 'div', 'muted flow-note', '选择较早的 A 时刻与较新的 B 时刻（或“当前”）进行对比；只勾选需要找回的文件，恢复到 A 时刻的版本（恢复前会备份当前文件）。');
+    const controls = flowEl(d, 'div', 'flow-timeline-controls');
+    const selA = document.createElement('select');
+    const selB = document.createElement('select');
+    times.forEach(function (t) {
+      const o = document.createElement('option');
+      o.value = String(t);
+      o.textContent = fmtTime(t);
+      selA.appendChild(o);
+    });
+    times.forEach(function (t) {
+      const o = document.createElement('option');
+      o.value = String(t);
+      o.textContent = fmtTime(t);
+      selB.appendChild(o);
+    });
+    const oCur = document.createElement('option');
+    oCur.value = 'current';
+    oCur.textContent = '当前';
+    selB.appendChild(oCur);
+    selA.value = String(times.length > 1 ? times[times.length - 2] : times[0]);
+    selB.value = 'current';
+    flowEl(controls, 'label', '', 'A 时刻 ').appendChild(selA);
+    flowEl(controls, 'label', '', 'B 时刻 ').appendChild(selB);
+
+    const paths = Array.from(new Set(entries.map(function (e) { return e.path; }))).sort();
+    const prefix = data.dir === '/' ? '/' : data.dir + '/';
+    function stateAt(pathname, t) {
+      if (t === 'current') {
+        const c = current[pathname];
+        if (!c || !c.exists) return { exists: false };
+        return { exists: true, size: c.size, isDir: c.isDir, modTime: c.modTime, hash: c.hash || '', cur: true };
+      }
+      let best = null;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (e.path !== pathname) continue;
+        if (e.time <= t && (!best || e.time > best.time || (e.time === best.time && e.id > best.id))) best = e;
+      }
+      return best ? { exists: true, size: best.size, id: best.id, time: best.time, hash: best.hash || '' } : { exists: false };
+    }
+    const table = flowEl(d, 'div', 'flow-timeline-list');
+    const foot = flowEl(d, 'div', 'flow-foot');
+    const info = flowEl(foot, 'span', 'muted flow-info');
+    const restoreBtn = flowEl(foot, 'button', 'btn primary', '恢复选中文件到 A 时刻');
+    let rows = [];
+    function recompute() {
+      table.innerHTML = '';
+      rows = [];
+      const ta = selA.value === 'current' ? 'current' : Number(selA.value);
+      const tb = selB.value === 'current' ? 'current' : Number(selB.value);
+      let changed = 0;
+      paths.forEach(function (p) {
+        const a = stateAt(p, ta), b = stateAt(p, tb);
+        let status = 'same', label = '未变';
+        if (!a.exists && b.exists) { status = 'added'; label = '新增'; }
+        else if (a.exists && !b.exists) { status = 'removed'; label = '删除'; }
+        else if (a.exists && b.exists) {
+          let same;
+          if (a.hash && b.hash) same = a.hash === b.hash;
+          else if (a.cur || b.cur) same = a.size === b.size ? null : false;
+          else same = a.id === b.id ? true : (a.size === b.size ? null : false);
+          if (same === false) { status = 'changed'; label = '变更'; }
+          else if (same === null) { status = 'maybe'; label = '大小相同（未比对内容）'; }
+        }
+        if (status === 'same') return;
+        changed++;
+        const row = flowEl(table, 'div', 'flow-timeline-row ' + status);
+        const canRestore = !!(a.exists && a.id);
+        const cb = flowEl(row, 'input');
+        cb.type = 'checkbox';
+        cb.disabled = !canRestore;
+        cb.checked = canRestore && (status === 'changed' || status === 'maybe');
+        const main = flowEl(row, 'div', 'flow-timeline-main');
+        const pathLine = flowEl(main, 'div', 'flow-timeline-path', p.indexOf(prefix) === 0 ? p.slice(prefix.length) : p);
+        pathLine.title = p;
+        const desc = (a.exists ? fmtBytes(a.size) : '不存在') + ' → ' + (b.exists ? fmtBytes(b.size) : '不存在') + (a.exists && a.time ? ' · A 版本 ' + fmtTime(a.time) : '');
+        flowEl(main, 'div', 'muted flow-timeline-desc', desc);
+        flowEl(row, 'span', 'flow-badge tl-' + status, label);
+        rows.push({ p: p, cb: cb, canRestore: canRestore, a: a });
+      });
+      if (!changed) flowEl(table, 'div', 'muted empty-tip', 'A 与 B 两个时刻的内容一致');
+      syncFoot();
+    }
+    function syncFoot() {
+      const n = rows.filter(function (r) { return r.cb.checked && !r.cb.disabled; }).length;
+      restoreBtn.disabled = n === 0;
+      restoreBtn.textContent = '恢复选中文件到 A 时刻（' + n + '）';
+      info.textContent = '该目录共有 ' + paths.length + ' 个路径存在历史快照';
+    }
+    table.addEventListener('change', syncFoot);
+    selA.onchange = recompute;
+    selB.onchange = recompute;
+    restoreBtn.onclick = async function () {
+      const picked = rows.filter(function (r) { return r.cb.checked && !r.cb.disabled && r.a && r.a.id; });
+      if (!picked.length) return;
+      const names = picked.map(function (r) { return r.p; });
+      if (!window.confirm('将把选中的 ' + picked.length + ' 个文件恢复为 A 时刻的版本（当前文件会先自动备份）：\n' + names.slice(0, 8).join('\n') + (names.length > 8 ? '\n…' : ''))) return;
+      restoreBtn.disabled = true;
+      let ok = 0;
+      const errs = [];
+      for (let i = 0; i < picked.length; i++) {
+        try {
+          await api('/api/protect', { method: 'POST', body: JSON.stringify({ action: 'restore', sid: s.sid, id: picked[i].a.id }) });
+          ok++;
+        } catch (err) { errs.push(picked[i].p + '：' + err.message); }
+      }
+      toast('已恢复 ' + ok + ' 个文件' + (errs.length ? '，' + errs.length + ' 个失败' : ''));
+      if (errs.length) window.alert('以下文件恢复失败：\n' + errs.join('\n'));
+      flowCloseDialog(d);
+      if (state[side].sid === s.sid) loadList(side, state[side].path);
+    };
+    recompute();
+    document.body.appendChild(d);
+    d.showModal();
+  }
+
+  function initFlow() {
+    const btnBasket = document.getElementById('btnBasket');
+    if (btnBasket) btnBasket.addEventListener('click', flowOpenBasket);
+    flowRenderBasketBadge();
+    flowInitPairs();
+    ['A', 'B'].forEach(function (side) {
+      const els = sideEls(side);
+      const addBtn = els.basketAdd;
+      if (!addBtn) return;
+      addBtn.addEventListener('click', function () {
+        const list = selectedEntries(side);
+        if (!list.length) { toast('请先勾选要加入传输篮的项目'); return; }
+        flowAddToBasket(side, list);
+      });
+    });
+  }
+
   function init() {
     grabGlobal();
     initTabContainers();
@@ -5968,6 +6897,7 @@ function initOps() {
     initDesk();
     initIntel();
     initOps();
+    initFlow();
   }
 
   document.addEventListener('DOMContentLoaded', init);

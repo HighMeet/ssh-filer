@@ -547,6 +547,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	registerProtect(mux)
+	registerUndo(mux)
 	mux.HandleFunc("/api/connect", handleConnect)
 	mux.HandleFunc("/api/disconnect", handleDisconnect)
 	mux.HandleFunc("/api/list", handleList)

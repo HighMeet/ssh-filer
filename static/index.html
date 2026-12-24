@@ -8,7 +8,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link id="favicon" rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css?v=20261224-ai-inline">
-  <link rel="stylesheet" href="/desk.css?v=20261224-viewmenu">
+  <link rel="stylesheet" href="/desk.css?v=20261224-flow">
   <link rel="stylesheet" href="/intel.css">
   <link rel="stylesheet" href="/ops.css">
   <link rel="stylesheet" href="/rd.css?v=20261224-rd">
@@ -22,6 +22,7 @@
     <nav class="tool-nav" aria-label="工具">
       <button id="btnDashboard" class="btn" title="查看实时速率和传输进度"><svg viewBox="0 0 24 24"><path d="M3 19V5m0 14h18M7 14l5-6 4 3 5-7"/></svg>仪表盘</button>
       <button id="btnClipboard" class="btn" title="共享文本，Ctrl+V 粘贴截图上传"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 5H5v16h14V5h-3M9 12h6m-6 4h4"/></svg>剪贴板</button>
+      <button id="btnBasket" class="btn" title="跨目录收集文件后统一发送"><svg viewBox="0 0 24 24"><path d="M4 8h16l-1.5 11h-13L4 8Zm3-3 2-2h6l2 2M9 12v4m6-4v4"/></svg>传输篮 <span id="basketBadge" class="badge hidden">0</span></button>
       <button id="btnTasks" class="btn" title="任务队列、定时同步、传输历史和审计"><svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l4 2"/></svg>任务历史 <span id="taskBadge" class="badge hidden">0</span></button>
       <button id="btnAi" class="btn"><svg viewBox="0 0 24 24"><path d="M10 3q1 9 9 10-8 1-9 9-1-8-8-9 7-1 8-10ZM19 2v6m-3-3h6"/></svg>AI 助手</button>
     </nav>
@@ -70,6 +71,10 @@
       <label class="check-label" title="任务结束弹出浏览器桌面通知（首次使用需允许通知权限）"><input type="checkbox" id="optNotify" checked> 通知</label>
           <small>移动会删除已传输的源文件；镜像会清理目标端多余的文件。</small>
         </div>
+      </details>
+      <details class="drop dir-pairs" id="dirPairs">
+        <summary class="btn" title="保存左右两侧常用目录组合，一键同时打开">目录配对</summary>
+        <div class="drop-panel" id="dirPairsPanel"></div>
       </details>
   </section>
 
@@ -193,6 +198,7 @@
             </details>
             <button class="btn small ai-shortcut" data-role="aiRenameShortcut" data-ai="Rename" disabled>AI 改名</button>
             <button class="btn small" data-role="renameBtn" disabled title="重命名选中的单个项目">重命名</button>
+            <button class="btn small" data-role="basketAdd" title="把选中项加入传输篮，可跨目录收集后统一发送">加篮</button>
             <button class="btn small danger" data-role="deleteBtn" disabled title="删除选中的项目">删除</button>
           </div>
         </div>
@@ -329,6 +335,7 @@
             </details>
             <button class="btn small ai-shortcut" data-role="aiRenameShortcut" data-ai="Rename" disabled>AI 改名</button>
             <button class="btn small" data-role="renameBtn" disabled title="重命名选中的单个项目">重命名</button>
+            <button class="btn small" data-role="basketAdd" title="把选中项加入传输篮，可跨目录收集后统一发送">加篮</button>
             <button class="btn small danger" data-role="deleteBtn" disabled title="删除选中的项目">删除</button>
           </div>
         </div>
@@ -772,6 +779,6 @@
   <link rel="stylesheet" href="/ai-format.css">
   <script src="/ai-format.js"></script>
   <script src="/rd.js?v=20261224-rd"></script>
-  <script src="/app.js?v=20261224-viewmenu"></script>
+  <script src="/app.js?v=20261224-flow"></script>
 </body>
 </html>
