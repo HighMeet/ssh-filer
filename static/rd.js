@@ -3,6 +3,9 @@
 
   // ---------- 远程桌面前端：WebSocket 信令 + WebCodecs H.264 解码 + 键鼠回传 ----------
   var PRESET_LABELS = { smooth: '流畅', balanced: '均衡', sharp: '清晰' };
+  var WIN_SIZE_KEY = 'filebridge.rd.windowSize';
+  var WIN_MIN_W = 480;
+  var WIN_MIN_H = 320;
   var current = null;
 
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -54,6 +57,7 @@
       '      </label>' +
       '      <button class="btn small" data-rd="clipBtn" title="与本机同步远端文本剪贴板（需控制权限）">剪贴板</button>' +
       '      <button class="btn small" data-rd="statsBtn" title="显示或隐藏性能指标">性能</button>' +
+      '      <button class="btn small" data-rd="minimize" title="最小化到右下角（保持连接与画面）">最小化</button>' +
       '      <button class="btn small" data-rd="fullscreen" title="全屏显示远程桌面">全屏</button>' +
       '      <button class="btn small primary" data-rd="control" title="申请鼠标键盘控制权限">申请控制</button>' +
       '      <button class="btn small danger" data-rd="close" title="断开远程桌面">断开</button>' +
@@ -79,6 +83,15 @@
       '    <textarea class="rd-clip-text" data-rd="clipText" rows="3" spellcheck="false" placeholder="远端剪贴板文本会显示在这里；也可在此粘贴文本后点击发送"></textarea>' +
       '    <div class="rd-clip-status" data-rd="clipStatus">仅支持文本；需先在被控端允许控制</div>' +
       '  </div>' +
+      '  <div class="rd-resize-handle" data-rd="resize" title="拖动调整窗口大小"></div>' +
+      '</div>' +
+      '<div class="rd-minibar hidden" data-rd="minibar">' +
+      '  <span class="rd-minibar-dot" data-rd="miniDot"></span>' +
+      '  <span class="rd-minibar-title" data-rd="miniTitle">远程桌面</span>' +
+      '  <span class="rd-state rd-readonly rd-minibar-state" data-rd="miniState">只读画面</span>' +
+      '  <span class="rd-transport" data-rd="miniTransport">SSH 中继</span>' +
+      '  <button class="btn small primary" data-rd="miniRestore">恢复</button>' +
+      '  <button class="btn small danger" data-rd="miniClose">断开</button>' +
       '</div>';
     document.body.appendChild(overlay);
 
@@ -114,6 +127,8 @@
       clipboardSupported: false,
       p2pLastTotal: 0,
       p2pLastAt: 0,
+      minimized: false,
+      winSize: null,
       // 统计
       rxBytes: 0,
       drawnFrames: 0,
@@ -168,6 +183,90 @@
       var p2p = state.transport === 'p2p';
       refs.transport.textContent = p2p ? 'P2P 直连' : 'SSH 中继';
       refs.transport.classList.toggle('rd-p2p', p2p);
+      updateMiniBar();
+    }
+
+    // ---------- 窗口缩放、最小化与恢复 ----------
+    function clampWindowSize(w, h) {
+      var maxW = Math.max(320, window.innerWidth - 24);
+      var maxH = Math.max(240, window.innerHeight - 24);
+      var minW = Math.min(WIN_MIN_W, maxW);
+      var minH = Math.min(WIN_MIN_H, maxH);
+      return {
+        w: Math.round(Math.max(minW, Math.min(maxW, w))),
+        h: Math.round(Math.max(minH, Math.min(maxH, h))),
+      };
+    }
+
+    function applyWindowSize(w, h, save) {
+      var s = clampWindowSize(w, h);
+      refs.shell.style.width = s.w + 'px';
+      refs.shell.style.height = s.h + 'px';
+      state.winSize = s;
+      if (save) {
+        try { localStorage.setItem(WIN_SIZE_KEY, JSON.stringify(s)); } catch (e) { /* 忽略 */ }
+      }
+      fitCanvas();
+    }
+
+    function updateMiniBar() {
+      if (!refs.minibar) return;
+      var side = ctx.side === 'A' ? '左侧' : '右侧';
+      refs.miniTitle.textContent = '远程桌面 · ' + side +
+        (ctx.info ? ' · ' + ctx.info.user + '@' + ctx.info.host : '');
+      var label = '只读画面';
+      var cls = 'rd-readonly';
+      if (state.control === 'granted') { label = '控制中'; cls = 'rd-granted'; }
+      else if (state.control === 'pending') { label = '等待确认…'; cls = 'rd-pending'; }
+      else if (state.control === 'disconnected') { label = '已断开'; cls = 'rd-off'; }
+      refs.miniState.textContent = label;
+      refs.miniState.className = 'rd-state rd-minibar-state ' + cls;
+      var p2p = state.transport === 'p2p';
+      refs.miniTransport.textContent = p2p ? 'P2P 直连' : 'SSH 中继';
+      refs.miniTransport.classList.toggle('rd-p2p', p2p);
+      refs.miniDot.className = 'rd-minibar-dot' + (p2p ? ' rd-p2p' : '') +
+        (state.control === 'granted' ? ' rd-granted' : '');
+    }
+
+    function minimizeWindow() {
+      if (state.minimized || state.destroyed) return;
+      if (document.fullscreenElement === refs.shell) document.exitFullscreen().catch(function () {});
+      // 最小化时释放可能按住的键鼠，但保持控制授权与连接
+      if (isGranted()) sendInput({ kind: 'key', action: 'release-all' });
+      clearLocalInput();
+      refs.clipPanel.classList.add('hidden');
+      state.minimized = true;
+      overlay.classList.add('rd-minimized');
+      refs.minibar.classList.remove('hidden');
+      updateMiniBar();
+    }
+
+    function restoreWindow() {
+      if (!state.minimized || state.destroyed) return;
+      state.minimized = false;
+      overlay.classList.remove('rd-minimized');
+      refs.minibar.classList.add('hidden');
+      fitCanvas();
+      if (state.rtc && state.rtc.active) syncRTCVideoSize();
+      try {
+        var p = refs.video.play();
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) { /* 忽略 */ }
+      setTimeout(fitCanvas, 50);
+      setTimeout(fitCanvas, 200);
+      try { refs.canvas.focus(); } catch (e) { /* 忽略 */ }
+    }
+
+    function onWindowResize() {
+      if (state.winSize && !state.minimized) {
+        var s = clampWindowSize(state.winSize.w, state.winSize.h);
+        if (s.w !== state.winSize.w || s.h !== state.winSize.h) {
+          refs.shell.style.width = s.w + 'px';
+          refs.shell.style.height = s.h + 'px';
+          state.winSize = s;
+        }
+      }
+      fitCanvas();
     }
 
     function paintControl(name) {
@@ -204,6 +303,8 @@
         refs.control.textContent = '申请控制';
         refs.hint.textContent = '只读模式：正在查看远端画面；申请控制并等待被控端确认后可操作';
       }
+      updateMiniBar();
+      if (name === 'disconnected' && state.minimized) restoreWindow();
     }
 
     // ---------- 解码 ----------
@@ -903,6 +1004,45 @@
       renderStats();
     });
 
+    refs.minimize.addEventListener('click', function () { minimizeWindow(); });
+    refs.miniRestore.addEventListener('click', function (e) { e.stopPropagation(); restoreWindow(); });
+    refs.miniClose.addEventListener('click', function (e) { e.stopPropagation(); destroy(); });
+    refs.minibar.addEventListener('click', function (e) {
+      if (e.target === refs.miniRestore || e.target === refs.miniClose) return;
+      restoreWindow();
+    });
+
+    // 拖动右下角手柄调整窗口大小（尺寸会记忆到 localStorage）
+    refs.resize.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var startX = e.clientX;
+      var startY = e.clientY;
+      var rect = refs.shell.getBoundingClientRect();
+      var startW = rect.width;
+      var startH = rect.height;
+      try { refs.resize.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      refs.shell.classList.add('rd-resizing');
+      function onMove(ev) {
+        applyWindowSize(startW + (ev.clientX - startX), startH + (ev.clientY - startY), false);
+      }
+      function onUp(ev) {
+        refs.resize.removeEventListener('pointermove', onMove);
+        refs.resize.removeEventListener('pointerup', onUp);
+        refs.resize.removeEventListener('pointercancel', onUp);
+        try { refs.resize.releasePointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
+        refs.shell.classList.remove('rd-resizing');
+        if (state.winSize) {
+          try { localStorage.setItem(WIN_SIZE_KEY, JSON.stringify(state.winSize)); } catch (err) { /* 忽略 */ }
+        }
+        setTimeout(fitCanvas, 0);
+      }
+      refs.resize.addEventListener('pointermove', onMove);
+      refs.resize.addEventListener('pointerup', onUp);
+      refs.resize.addEventListener('pointercancel', onUp);
+    });
+
     function onFullscreenChange() {
       var isFs = document.fullscreenElement === refs.shell;
       refs.fullscreen.textContent = isFs ? '退出全屏' : '全屏';
@@ -1000,11 +1140,16 @@
       });
     }
 
-    window.addEventListener('resize', fitCanvas);
+    window.addEventListener('resize', onWindowResize);
     if (typeof ResizeObserver !== 'undefined') {
       state.ro = new ResizeObserver(function () { fitCanvas(); });
       state.ro.observe(refs.stage);
     }
+    // 恢复上次窗口大小
+    try {
+      var savedWin = JSON.parse(localStorage.getItem(WIN_SIZE_KEY) || 'null');
+      if (savedWin && savedWin.w && savedWin.h) applyWindowSize(savedWin.w, savedWin.h, false);
+    } catch (e) { /* 忽略 */ }
 
     function clearTimers() {
       if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
@@ -1027,7 +1172,7 @@
       }
       closeDecoder();
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('resize', fitCanvas);
+      window.removeEventListener('resize', onWindowResize);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       if (state.ro) { try { state.ro.disconnect(); } catch (e) { /* 忽略 */ } state.ro = null; }
       if (document.fullscreenElement === refs.shell) document.exitFullscreen().catch(function () {});
@@ -1055,6 +1200,7 @@
     var controller = { destroy: destroy, start: start };
     paintControl('readonly');
     updateTransportUI();
+    updateMiniBar();
     return controller;
   }
 
