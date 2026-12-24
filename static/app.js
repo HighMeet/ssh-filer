@@ -54,6 +54,7 @@
 
   const elsCache = { A: null, B: null };
   let g = null; // 全局元素
+  let viewerPreviewReset = null; // 文件查看内联格式预览的清理钩子
 
   const ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/></svg>';
   const ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M6 2h8l4 4v16H6V2zm8 0v4h4" fill-rule="evenodd"/></svg>';
@@ -2655,6 +2656,7 @@
     }
   }
   function closeViewer() {
+    if (viewerPreviewReset) viewerPreviewReset();
     stopViewerTimer();
     g.viewer.modal.classList.add('hidden');
     state.viewer = null;
@@ -2679,6 +2681,7 @@
   async function loadViewerText() {
     const v = state.viewer;
     if (!v) return;
+    if (viewerPreviewReset) viewerPreviewReset();
     if (v.tail) {
       g.viewer.viewerText.readOnly = true;
       g.viewer.viewerSave.disabled = true;
@@ -2709,6 +2712,7 @@
   function openViewer(side, entry) {
     const s = state[side];
     if (!s.connected) return;
+    if (viewerPreviewReset) viewerPreviewReset();
     hideContextMenu();
     stopViewerTimer();
     state.viewer = { side: side, path: entry.path, name: entry.name, tail: false, timer: null };
@@ -2748,6 +2752,7 @@
   function toggleViewerTail() {
     const v = state.viewer;
     if (!v) return;
+    if (viewerPreviewReset) viewerPreviewReset();
     stopViewerTimer();
     v.tail = g.viewer.viewerTail.checked;
     if (v.tail) {
@@ -3998,7 +4003,7 @@
   }
 
   function updateLiveIndicators(active, queued) {
-    const baseTitle = 'SSH 文件互传';
+    const baseTitle = 'SSH 文件侠客';
     const qn = (queued || []).length;
     let pct = 0;
     if (active) {
@@ -4016,7 +4021,7 @@
     if (key !== state.dash.lastFaviconKey) {
       state.dash.lastFaviconKey = key;
       if (g.favicon) {
-        if (key === 'idle') g.favicon.href = '/icon.svg';
+        if (key === 'idle') g.favicon.href = '/icon.svg?v=20261224-xiaoke8';
         else g.favicon.href = faviconDataUrl(active, pct, qn);
       }
     }
@@ -5395,9 +5400,54 @@ function initIntel() {
   g.btnAB.after(button(document.createDocumentFragment(),'文件对比',compare));
   g.term.termOutput.before(button(document.createDocumentFragment(),'AI 命令诊断',()=>chat('诊断命令输出和错误',g.term.termOutput.textContent)));
   g.historyList.before(button(document.createDocumentFragment(),'AI 传输失败诊断',()=>chat('诊断传输失败原因和处理步骤',state.historyItems.filter(r=>r.errors?.length || r.failedFiles?.length || /error|fail/.test(r.status)).slice(0,10).map(r=>JSON.stringify([r.message,r.errors,r.failedFiles])).join('\n'))));
-  const bar = document.createElement('div'); bar.className = 'intel-tools'; editor.before(bar);
-  function markdown() {
-    const d = panel('Markdown 预览'), root = el(d,'article'); let code, ul;
+  const bar = document.createElement('div'); bar.className = 'intel-tools viewer-menu-bar'; editor.before(bar);
+  const barLabel = document.createElement('span'); barLabel.className = 'viewer-menu-label'; barLabel.textContent = '工具'; bar.append(barLabel);
+  function viewerMenu(label, hint) {
+    const menu = document.createElement('details'); menu.className = 'drop viewer-tool-menu';
+    const sum = document.createElement('summary'); sum.className = 'btn small viewer-tool-summary'; sum.textContent = label;
+    const badge = document.createElement('span'); badge.className = 'viewer-tool-badge hidden'; sum.append(badge);
+    menu.append(sum);
+    const panel = document.createElement('div'); panel.className = 'drop-panel viewer-tool-panel';
+    if (hint) { const h = document.createElement('div'); h.className = 'viewer-tool-hint'; h.textContent = hint; panel.append(h); }
+    menu.append(panel); bar.append(menu);
+    function placeMenu() {
+      const r = sum.getBoundingClientRect();
+      const width = Math.min(300, window.innerWidth - 16);
+      panel.style.width = width + 'px';
+      panel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) + 'px';
+      panel.style.top = Math.max(8, r.bottom + 6) + 'px';
+      panel.style.maxHeight = Math.max(140, Math.min(360, window.innerHeight - r.bottom - 24)) + 'px';
+    }
+    menu.addEventListener('toggle', () => {
+      if (!menu.open) return;
+      for (const other of bar.querySelectorAll('details.viewer-tool-menu[open]')) if (other !== menu) other.open = false;
+      placeMenu();
+    });
+    window.addEventListener('resize', () => { if (menu.open) placeMenu(); });
+    sum.addEventListener('click', () => {
+      if (menu.open) return;
+      for (const other of bar.querySelectorAll('details.viewer-tool-menu[open]')) if (other !== menu) other.open = false;
+      placeMenu();
+    });
+    return { menu, sum, panel, badge };
+  }
+  function menuItem(group, label, desc, fn) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'viewer-tool-item';
+    const strong = document.createElement('strong'); strong.textContent = label; b.append(strong);
+    const span = document.createElement('span'); span.className = 'viewer-tool-desc'; span.textContent = desc; b.append(span);
+    b.onclick = async () => {
+      group.menu.open = false; b.disabled = true;
+      try { await fn(); } catch (e) { window.alert(e.message); } finally { b.disabled = false; }
+    };
+    group.panel.append(b);
+    return { btn: b, label: strong, desc: span };
+  }
+  document.addEventListener('click', e => {
+    if (bar.contains(e.target)) return;
+    for (const m of bar.querySelectorAll('details.viewer-tool-menu[open]')) m.open = false;
+  });
+  function renderMarkdown(root) {
+    let code, ul;
     for (const line of editor.value.split('\n')) {
       if (/^```/.test(line)) { code = code ? null : el(root,'pre'); ul = null; continue; }
       if (code) { code.append(line+'\n'); continue; }
@@ -5438,17 +5488,97 @@ function initIntel() {
     }
     indent(doc.documentElement,0); return (text.match(/^<\?xml\s.*?\?>/)?.[0] || '') + new XMLSerializer().serializeToString(doc);
   }
-  for (const [name,format] of Object.entries({JSON:t=>JSON.stringify(JSON.parse(t),null,2),YAML:yaml,XML:xml})) button(bar,name,()=>{
-    const original = editor.value, current = state.viewer, result = format(original), d = panel(name+' 格式化预览 · 请核对后应用');
-    el(d,'pre',result); if (!editor.readOnly) button(d,'应用到编辑区（不保存）',()=>{
-      if (state.viewer !== current || editor.readOnly || editor.value !== original) throw Error('内容已变化');
-      editor.value = result; d.close();
+  // 格式预览直接在当前查看窗口内展示，不再另开弹窗
+  const previewPane = document.createElement('section');
+  previewPane.className = 'viewer-format-preview hidden';
+  const previewHead = document.createElement('div'); previewHead.className = 'viewer-format-head';
+  const previewTitle = document.createElement('strong'); previewTitle.className = 'viewer-format-title';
+  const previewHint = document.createElement('span'); previewHint.className = 'viewer-format-hint';
+  const previewSpacer = document.createElement('span'); previewSpacer.className = 'spacer';
+  const previewApply = document.createElement('button'); previewApply.type = 'button'; previewApply.className = 'btn small primary'; previewApply.textContent = '应用到编辑区（不保存）';
+  const previewClose = document.createElement('button'); previewClose.type = 'button'; previewClose.className = 'btn small'; previewClose.textContent = '关闭预览';
+  previewHead.append(previewTitle, previewHint, previewSpacer, previewApply, previewClose);
+  const previewBody = document.createElement('div'); previewBody.className = 'viewer-format-body';
+  previewPane.append(previewHead, previewBody);
+  editor.after(previewPane);
+  let inlinePreview = null;
+  function closeInlinePreview() {
+    if (previewPane.classList.contains('hidden')) { inlinePreview = null; return; }
+    const scrollTop = inlinePreview && inlinePreview.scrollTop;
+    previewPane.classList.add('hidden');
+    g.viewer.modal.classList.remove('viewer-previewing');
+    previewBody.replaceChildren();
+    inlinePreview = null;
+    if (typeof scrollTop === 'number') editor.scrollTop = scrollTop;
+  }
+  function showInlinePreview(opts) {
+    if (!state.viewer) return toast('请先打开文件');
+    const scrollTop = previewPane.classList.contains('hidden') ? editor.scrollTop : ((inlinePreview && inlinePreview.scrollTop) || 0);
+    inlinePreview = { owner: opts.owner || state.viewer, original: opts.original, result: opts.result, editable: !!opts.editable, scrollTop: scrollTop };
+    previewTitle.textContent = opts.title;
+    previewHint.textContent = opts.hint || '';
+    previewApply.classList.toggle('hidden', !opts.editable);
+    previewBody.replaceChildren();
+    opts.render(previewBody);
+    previewPane.classList.remove('hidden');
+    g.viewer.modal.classList.add('viewer-previewing');
+  }
+  previewApply.addEventListener('click', () => {
+    const p = inlinePreview;
+    if (!p || !p.owner) return;
+    if (state.viewer !== p.owner) return toast('文件已切换，请重新预览');
+    if (editor.readOnly || editor.value !== p.original) return toast('编辑内容已变化，请重新预览');
+    editor.value = p.result;
+    closeInlinePreview();
+    toast('已应用到编辑区，点击“保存”后才会写入文件');
+  });
+  previewClose.addEventListener('click', closeInlinePreview);
+  viewerPreviewReset = closeInlinePreview;
+
+  const fmtGroup = viewerMenu('格式化', '校验、缩进或预览当前文件，预览结果直接显示在下方');
+  for (const [name,format] of Object.entries({JSON:t=>JSON.stringify(JSON.parse(t),null,2),YAML:yaml,XML:xml})) menuItem(fmtGroup, name + ' 格式化', '校验并缩进 ' + name + (name === 'YAML' ? '（简单缩进式）' : '') + '，在内联预览中核对后可应用', () => {
+    const original = editor.value, current = state.viewer, result = format(original);
+    showInlinePreview({
+      title: name + ' 格式化预览',
+      hint: editor.readOnly ? '只读文件，仅预览' : '预览不修改文件；应用后再点“保存”',
+      owner: current, original: original, result: result, editable: !editor.readOnly,
+      render: body => { const pre = document.createElement('pre'); pre.textContent = result; body.append(pre); },
     });
   });
-  button(bar,'Markdown',markdown);
-  for (const task of ['日志故障诊断','解释脚本或 SQL','翻译报错为中文','为配置添加注释']) button(bar,task,()=>chat(task,editor.value.substring(editor.selectionStart,editor.selectionEnd)||editor.value));
+  menuItem(fmtGroup, 'Markdown 预览', '渲染标题、列表、代码块、表格与引用', () => {
+    const root = document.createElement('article');
+    renderMarkdown(root);
+    showInlinePreview({
+      title: 'Markdown 预览',
+      hint: editor.readOnly ? '只读文件，仅预览' : '预览不修改文件',
+      original: editor.value, result: null, editable: false,
+      render: body => body.append(root),
+    });
+  });
+
+  const aiGroup = viewerMenu('AI 分析', '有选中文本时优先发送选中片段，否则发送全文');
+  for (const [task, desc] of [
+    ['日志故障诊断', '识别错误、异常与超时，给出排查步骤'],
+    ['解释脚本或 SQL', '说明用途、关键语句与风险点'],
+    ['翻译报错为中文', '翻译报错信息并解释含义'],
+    ['为配置添加注释', '为配置项逐条补充中文说明'],
+  ]) menuItem(aiGroup, task, desc, () => chat(task, editor.value.substring(editor.selectionStart, editor.selectionEnd) || editor.value));
+
+  const patrolGroup = viewerMenu('日志巡检', '开启「尾部跟随」后，每 2 秒扫描新增日志行中的异常');
   let owner, timer, previous = [], count = 0; const groups = new Map();
-  function pause() {clearInterval(timer); timer = null; toggle.textContent = '开始巡检';}
+  let toggleHandle, reportHandle;
+  function syncPatrolBadge() {
+    patrolGroup.badge.textContent = String(count);
+    patrolGroup.badge.classList.toggle('hidden', count === 0);
+    patrolGroup.badge.classList.toggle('running', !!timer);
+    patrolGroup.sum.classList.toggle('is-running', !!timer);
+    if (reportHandle) reportHandle.desc.textContent = '按出现次数汇总异常行（当前累计 ' + count + ' 条' + (timer ? '，巡检中' : '') + '）';
+  }
+  function pause() {
+    clearInterval(timer); timer = null;
+    if (toggleHandle) toggleHandle.label.textContent = '开始巡检';
+    syncPatrolBadge();
+  }
   function scan() {
     if (!owner || owner !== state.viewer || !owner.tail || v.modal.classList.contains('hidden')) return pause();
     const lines = editor.value.split('\n').filter(Boolean).slice(-200); let overlap = Math.min(previous.length,lines.length);
@@ -5460,20 +5590,21 @@ function initIntel() {
       groups.set(key,(groups.get(key)||0)+1); count++;
     }
     if (count>before) toast('巡检新增 '+(count-before)+' 条异常，累计 '+count+' 条');
-    report.textContent = '巡检报告 ('+count+')';
+    syncPatrolBadge();
   }
-  const toggle = button(bar,'开始巡检',()=>{
+  toggleHandle = menuItem(patrolGroup, '开始巡检', '需先开启「尾部跟随」，巡检期间每 2 秒扫描新增日志行', () => {
     if (timer) return pause();
     if (!state.viewer?.tail) return toast('请先开启日志实时跟随');
     if (owner !== state.viewer) {owner=state.viewer; previous=[]; groups.clear(); count=0;}
-    toggle.textContent='暂停巡检'; timer=setInterval(scan,2000); scan();
+    toggleHandle.label.textContent='暂停巡检'; timer=setInterval(scan,2000); syncPatrolBadge(); scan();
   });
-  const report = button(bar,'巡检报告',()=>{
+  reportHandle = menuItem(patrolGroup, '巡检报告', '查看当前累计的异常分组', () => {
     if (!owner || owner!==state.viewer) return toast('当前文件尚未巡检');
     const d=panel(owner.path+' · '+(timer?'巡检中':'已暂停'));
     const text=[...groups].sort((a,b)=>b[1]-a[1]).map(([key,n])=>n+' 次 · '+key).join('\n');
     el(d,'pre',text || '未发现异常'); button(d,'AI 分析报告',()=>chat('分析日志巡检报告',text));
   });
+  syncPatrolBadge();
   v.viewerTail.addEventListener('change',()=>{if (!v.viewerTail.checked) pause();});
 }
 
@@ -6633,6 +6764,7 @@ function initOps() {
     g.viewer.viewerReload.addEventListener('click', function () {
       const v = state.viewer;
       if (!v) return;
+      if (viewerPreviewReset) viewerPreviewReset();
       if (v.tail) fetchTail(false);
       else loadViewerText();
     });
@@ -6910,6 +7042,26 @@ function initOps() {
       info: s.info ? { user: s.info.user, host: s.info.host, port: s.info.port } : null,
       connected: true,
     };
+  };
+
+  // 供远程桌面模块在刷新后恢复多个远程桌面窗口：返回该侧所有已连接的会话
+  window.FBListSideStates = function (side) {
+    const list = (state.sessions && state.sessions[side]) || [];
+    const out = [];
+    list.forEach(function (s) {
+      if (!s || !s.connected || !s.sid) return;
+      out.push({
+        sid: s.sid,
+        side: side,
+        info: s.info ? { user: s.info.user, host: s.info.host, port: s.info.port } : null,
+        connected: true,
+      });
+    });
+    if (!out.length) {
+      const one = window.FBGetSideState(side);
+      if (one) out.push(one);
+    }
+    return out;
   };
 
   document.addEventListener('DOMContentLoaded', init);

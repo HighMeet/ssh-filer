@@ -855,7 +855,7 @@ func handleAIWorkflowPlan(w http.ResponseWriter, r *http.Request) {
 		names = append(names, entryInfo{Name: e.Name(), IsDir: e.IsDir(), Size: e.Size()})
 	}
 	nameJSON, _ := json.Marshal(names)
-	sys := `你是 SSH 文件互传的多步工作流助手。根据用户的中文指令，从给定源目录条目中选出要传输的项目，并可选择先在目标目录创建一个子目录，最后附一句完成通知。输出唯一 JSON（不要 Markdown、不要解释）：
+	sys := `你是 SSH 文件侠客的多步工作流助手。根据用户的中文指令，从给定源目录条目中选出要传输的项目，并可选择先在目标目录创建一个子目录，最后附一句完成通知。输出唯一 JSON（不要 Markdown、不要解释）：
 {"name":"工作流简短名称","steps":[{"type":"mkdir","name":"目标目录下的单级子目录名（可选，不含 /）"},{"type":"transfer","paths":["源目录中的名称、相对路径、通配符或绝对路径"],"conflict":"overwrite|skip|rename","concurrency":4,"resume":true,"incremental":false,"verify":false,"compress":false,"excludes":["*.tmp"],"limitKBps":0,"move":false,"mirror":false,"reason":"简短说明"},{"type":"notify","message":"完成后通知说明"}],"reason":"整体说明"}
 规则：最多 5 步；mkdir 最多一个（可选，若用户要求传到某个子目录/备份目录就创建该目录）；必须恰好有一个 transfer 步骤；notify 可选放最后；transfer 未提及的选项使用温和默认值（overwrite/resume=true、其他 false、limitKBps=0）；只有明确要求校验/压缩/增量/镜像/移动才开启对应选项；paths 必须来自给出的条目或能匹配它们的通配符。`
 	userMsg := "源目录：" + srcDir + "\n目标目录：" + dstDir + "\n源目录条目(JSON)：" + string(nameJSON) + "\n用户指令：" + req.Instruction

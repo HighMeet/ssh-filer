@@ -347,7 +347,7 @@ func (a *rdAgent) promptControl() {
 			ok, canceled, timedOut := a.runConfirmDialog(25*time.Second, func(ctx context.Context) *exec.Cmd {
 				return exec.CommandContext(ctx, "zenity",
 					"--question",
-					"--title=SSH 文件互传 · 远程控制请求",
+					"--title=SSH 文件侠客 · 远程控制请求",
 					"--text=远端用户请求控制这台电脑的桌面。\n允许其使用鼠标和键盘吗？",
 					"--ok-label=允许控制",
 					"--cancel-label=拒绝",
@@ -402,7 +402,7 @@ func (a *rdAgent) promptControl() {
 		a.control = rdControlGranted
 		a.ctlMu.Unlock()
 		a.updateTrayState()
-		go rdNotify("SSH 文件互传", "远程桌面控制已开启")
+		go rdNotify("SSH 文件侠客", "远程桌面控制已开启")
 		a.writeJSON(map[string]any{"type": "control", "state": "granted"})
 		return
 	}
@@ -428,7 +428,7 @@ func (a *rdAgent) releaseControl() {
 	a.cancelDialog()
 	a.releaseAllInputs()
 	if wasGranted {
-		go rdNotify("SSH 文件互传", "远程桌面控制已结束")
+		go rdNotify("SSH 文件侠客", "远程桌面控制已结束")
 	}
 	a.updateTrayState()
 	a.writeJSON(map[string]any{"type": "control", "state": "released"})

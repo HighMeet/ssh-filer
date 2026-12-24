@@ -612,7 +612,7 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Printf("SSH 文件互传已启动: http://%s\n", *addr)
+	fmt.Printf("SSH 文件侠客已启动: http://%s\n", *addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

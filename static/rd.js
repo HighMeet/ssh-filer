@@ -9,21 +9,51 @@
   var RD_STATE_KEY = 'filebridge.rd.state';
   var WIN_MIN_W = 480;
   var WIN_MIN_H = 320;
-  var current = null;
+  var instances = [];
+  var instanceSeq = 0;
+  var topZIndex = 60;
 
-  function readRDState() {
+  function newRDId() {
+    instanceSeq++;
+    return 'rd-' + Date.now().toString(36) + '-' + instanceSeq;
+  }
+  function readRDStates() {
     try {
       var raw = sessionStorage.getItem(RD_STATE_KEY);
-      if (!raw) return null;
+      if (!raw) return [];
       var v = JSON.parse(raw);
-      return (v && typeof v === 'object') ? v : null;
-    } catch (e) { return null; }
+      var list = Array.isArray(v) ? v : (v && typeof v === 'object' ? [v] : []);
+      return list.filter(function (x) { return x && typeof x === 'object'; }).map(function (x, i) {
+        if (!x.id) x.id = 'legacy-rd-' + i;
+        return x;
+      });
+    } catch (e) { return []; }
   }
-  function writeRDState(obj) {
-    try { sessionStorage.setItem(RD_STATE_KEY, JSON.stringify(obj)); } catch (e) { /* 忽略 */ }
+  function writeRDStates(list) {
+    try { sessionStorage.setItem(RD_STATE_KEY, JSON.stringify(list)); } catch (e) { /* 忽略 */ }
+  }
+  function upsertRDState(rec) {
+    if (!rec || !rec.id) return;
+    var list = readRDStates();
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === rec.id) { idx = i; break; }
+    }
+    if (idx >= 0) list[idx] = rec; else list.push(rec);
+    writeRDStates(list);
+  }
+  function removeRDState(id) {
+    if (!id) return;
+    var list = readRDStates().filter(function (x) { return x.id !== id; });
+    if (list.length) writeRDStates(list); else clearRDState();
   }
   function clearRDState() {
     try { sessionStorage.removeItem(RD_STATE_KEY); } catch (e) { /* 忽略 */ }
+  }
+  function bringToFront(ctrl) {
+    if (!ctrl || !ctrl.overlay) return;
+    topZIndex++;
+    ctrl.overlay.style.zIndex = topZIndex;
   }
   function rdInfoMatches(a, b) {
     if (!a || !b) return false;
@@ -59,8 +89,10 @@
   }
 
   function createSession(ctx, restoreState) {
+    var instId = (restoreState && restoreState.id) || ctx.id || newRDId();
     var overlay = document.createElement('div');
-    overlay.id = 'rdModal';
+    overlay.id = 'rdModal-' + instId;
+    overlay.dataset.rdId = instId;
     overlay.className = 'modal-overlay rd-overlay';
     overlay.innerHTML =
       '<div class="rd-shell" data-rd="shell">' +
@@ -125,6 +157,7 @@
       (ctx.info ? ' · ' + ctx.info.user + '@' + ctx.info.host + ':' + ctx.info.port : '');
 
     var state = {
+      id: instId,
       destroyed: false,
       ws: null,
       decoder: null,
@@ -158,6 +191,7 @@
       pendingQuality: '',
       pendingClipAuto: false,
       miniPos: null,
+      pendingMiniPos: null,
       miniDragMovedUntil: 0,
       // 统计
       rxBytes: 0,
@@ -194,6 +228,9 @@
         refs.quality.value = savedQ;
         state.pendingQuality = savedQ;
       }
+      if (restoreState.miniPos && typeof restoreState.miniPos.left === 'number' && typeof restoreState.miniPos.top === 'number') {
+        state.pendingMiniPos = { left: restoreState.miniPos.left, top: restoreState.miniPos.top };
+      }
       if (restoreState.minimized) {
         state.minimized = true;
         overlay.classList.add('rd-minimized');
@@ -204,7 +241,8 @@
 
     function persistState() {
       if (state.destroyed) return;
-      writeRDState({
+      upsertRDState({
+        id: state.id,
         side: ctx.side,
         info: ctx.info || null,
         sid: ctx.sid || '',
@@ -213,6 +251,9 @@
         clipAuto: !!state.clipAuto,
         statsVisible: !refs.stats.classList.contains('hidden'),
         minimized: !!state.minimized,
+        winSize: state.winSize ? { w: state.winSize.w, h: state.winSize.h } : null,
+        winPos: { x: state.winOffX || 0, y: state.winOffY || 0 },
+        miniPos: state.miniPos ? { left: state.miniPos.left, top: state.miniPos.top } : null,
       });
     }
 
@@ -269,7 +310,7 @@
       refs.shell.style.width = s.w + 'px';
       refs.shell.style.height = s.h + 'px';
       state.winSize = s;
-      if (save) {
+      if (save && instances.length <= 1) {
         try { localStorage.setItem(WIN_SIZE_KEY, JSON.stringify(s)); } catch (e) { /* 忽略 */ }
       }
       fitCanvas();
@@ -298,7 +339,7 @@
       state.winOffX = c.x;
       state.winOffY = c.y;
       refs.shell.style.transform = 'translate(' + c.x + 'px,' + c.y + 'px)';
-      if (save) {
+      if (save && instances.length <= 1) {
         try { localStorage.setItem(WIN_POS_KEY, JSON.stringify({ x: c.x, y: c.y })); } catch (e) { /* 忽略 */ }
       }
     }
@@ -319,18 +360,43 @@
       refs.minibar.style.top = p.top + 'px';
       refs.minibar.style.right = 'auto';
       refs.minibar.style.bottom = 'auto';
-      if (save) {
+      if (save && instances.length <= 1) {
         try { localStorage.setItem(MINI_POS_KEY, JSON.stringify(p)); } catch (e) { /* 忽略 */ }
       }
     }
 
+    function stackDefaultMiniBar() {
+      var slot = 0;
+      document.querySelectorAll('.rd-overlay.rd-minimized [data-rd="minibar"]').forEach(function (el) {
+        if (el !== refs.minibar && !el.classList.contains('hidden')) slot++;
+      });
+      if (slot === 0) return;
+      var rect = refs.minibar.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      var left = window.innerWidth - 16 - rect.width;
+      var top = window.innerHeight - 64 - rect.height - slot * (rect.height + 8);
+      applyMiniBarPos(left, top, false);
+    }
+
     function restoreMiniBarPos() {
-      try {
-        var saved = JSON.parse(localStorage.getItem(MINI_POS_KEY) || 'null');
-        if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
-          applyMiniBarPos(saved.left, saved.top, false);
-        }
-      } catch (e) { /* 忽略 */ }
+      if (state.pendingMiniPos) {
+        applyMiniBarPos(state.pendingMiniPos.left, state.pendingMiniPos.top, false);
+        return;
+      }
+      if (state.miniPos) {
+        applyMiniBarPos(state.miniPos.left, state.miniPos.top, false);
+        return;
+      }
+      if (!restoreState && !instances.length) {
+        try {
+          var saved = JSON.parse(localStorage.getItem(MINI_POS_KEY) || 'null');
+          if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+            applyMiniBarPos(saved.left, saved.top, false);
+            return;
+          }
+        } catch (e) { /* 忽略 */ }
+      }
+      stackDefaultMiniBar();
     }
 
     function updateMiniBar() {
@@ -1194,6 +1260,7 @@
         if (moved && state.miniPos) {
           state.miniDragMovedUntil = Date.now() + 350;
           applyMiniBarPos(state.miniPos.left, state.miniPos.top, true);
+          persistState();
         }
       }
       refs.minibar.addEventListener('pointermove', onMove);
@@ -1223,6 +1290,7 @@
         try { refs.head.releasePointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
         refs.shell.classList.remove('rd-dragging');
         applyWindowOffset(state.winOffX || 0, state.winOffY || 0, true);
+        persistState();
       }
       refs.head.addEventListener('pointermove', onMove);
       refs.head.addEventListener('pointerup', onUp);
@@ -1258,10 +1326,11 @@
         refs.resize.removeEventListener('pointercancel', onUp);
         try { refs.resize.releasePointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
         refs.shell.classList.remove('rd-resizing');
-        if (state.winSize) {
+        if (state.winSize && instances.length <= 1) {
           try { localStorage.setItem(WIN_SIZE_KEY, JSON.stringify(state.winSize)); } catch (err) { /* 忽略 */ }
         }
         applyWindowOffset(state.winOffX || 0, state.winOffY || 0, true);
+        persistState();
         setTimeout(fitCanvas, 0);
       }
       refs.resize.addEventListener('pointermove', onMove);
@@ -1371,17 +1440,42 @@
       state.ro = new ResizeObserver(function () { fitCanvas(); });
       state.ro.observe(refs.stage);
     }
-    // 恢复上次窗口大小与位置
-    try {
-      var savedWin = JSON.parse(localStorage.getItem(WIN_SIZE_KEY) || 'null');
-      if (savedWin && savedWin.w && savedWin.h) applyWindowSize(savedWin.w, savedWin.h, false);
-    } catch (e) { /* 忽略 */ }
-    try {
-      var savedPos = JSON.parse(localStorage.getItem(WIN_POS_KEY) || 'null');
-      if (savedPos && typeof savedPos.x === 'number' && typeof savedPos.y === 'number') {
-        applyWindowOffset(savedPos.x, savedPos.y, false);
+    // 恢复上次窗口大小与位置（优先当前实例的刷新恢复记录，新窗口自动错开叠放）
+    var savedWin = null;
+    var savedPos = null;
+    if (restoreState && restoreState.winSize && restoreState.winSize.w && restoreState.winSize.h) {
+      savedWin = restoreState.winSize;
+    } else if (!restoreState) {
+      try { savedWin = JSON.parse(localStorage.getItem(WIN_SIZE_KEY) || 'null'); } catch (e) { savedWin = null; }
+    }
+    if (restoreState && restoreState.winPos && typeof restoreState.winPos.x === 'number' && typeof restoreState.winPos.y === 'number') {
+      savedPos = restoreState.winPos;
+    } else if (!restoreState) {
+      try { savedPos = JSON.parse(localStorage.getItem(WIN_POS_KEY) || 'null'); } catch (e) { savedPos = null; }
+    }
+    var otherCount = instances.length;
+    if (savedWin && savedWin.w && savedWin.h) {
+      var rw = savedWin.w;
+      var rh = savedWin.h;
+      if (otherCount > 0 && !(restoreState && restoreState.winSize)) {
+        rw = Math.min(rw, Math.max(WIN_MIN_W, Math.round(window.innerWidth * 0.78)));
+        rh = Math.min(rh, Math.max(WIN_MIN_H, Math.round(window.innerHeight * 0.8)));
       }
-    } catch (e) { /* 忽略 */ }
+      applyWindowSize(rw, rh, false);
+    } else if (otherCount > 0) {
+      applyWindowSize(
+        Math.min(1100, Math.max(WIN_MIN_W, Math.round(window.innerWidth * 0.78))),
+        Math.min(760, Math.max(WIN_MIN_H, Math.round(window.innerHeight * 0.8))),
+        false
+      );
+    }
+    if (savedPos && typeof savedPos.x === 'number' && typeof savedPos.y === 'number') {
+      applyWindowOffset(savedPos.x, savedPos.y, false);
+    }
+    if (otherCount > 0 && !(restoreState && restoreState.winPos)) {
+      var cascade = otherCount * 36;
+      applyWindowOffset((state.winOffX || 0) + cascade, (state.winOffY || 0) + cascade, false);
+    }
 
     function clearTimers() {
       if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
@@ -1409,8 +1503,8 @@
       if (state.ro) { try { state.ro.disconnect(); } catch (e) { /* 忽略 */ } state.ro = null; }
       if (document.fullscreenElement === refs.shell) document.exitFullscreen().catch(function () {});
       overlay.remove();
-      if (clearSaved !== false) clearRDState();
-      if (current === controller) current = null;
+      instances = instances.filter(function (c) { return c !== controller; });
+      if (clearSaved !== false) removeRDState(state.id);
     }
 
     async function start() {
@@ -1427,58 +1521,84 @@
         if (state.destroyed) return;
         paintControl('disconnected');
         setMsg('无法打开远程桌面：' + (err && err.message ? err.message : err), true);
-        if (ctx.restored) clearRDState();
+        if (ctx.restored) removeRDState(state.id);
       }
     }
 
-    var controller = { destroy: destroy, start: start };
+    var controller = { id: instId, overlay: overlay, destroy: destroy, start: start };
     paintControl('readonly');
     updateTransportUI();
     updateMiniBar();
     persistState();
+    instances.push(controller);
+    bringToFront(controller);
+    overlay.addEventListener('pointerdown', function () { bringToFront(controller); }, true);
     return controller;
   }
 
-  // 页面刷新后自动恢复远程桌面：等待 app.js 恢复 SSH 会话，再用当前有效的 sid 重开
+  // 页面刷新后自动恢复所有远程桌面窗口：等待 app.js 恢复 SSH 会话，再用当前有效的 sid 重开
+  var restorePending = null;
+
+  function matchSessionForRecord(saved) {
+    var list = [];
+    if (typeof window.FBListSideStates === 'function') {
+      list = window.FBListSideStates(saved.side) || [];
+    } else if (typeof window.FBGetSideState === 'function') {
+      var one = window.FBGetSideState(saved.side);
+      if (one) list = [one];
+    }
+    if (saved.sid) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].sid === saved.sid) return list[i];
+      }
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && list[j].sid && rdInfoMatches(list[j].info, saved.info)) return list[j];
+    }
+    return null;
+  }
+
   function tryRestoreRemoteDesktop(attempt) {
-    if (current) return;
-    var saved = readRDState();
-    if (!saved || !saved.side || !saved.info) {
-      clearRDState();
-      return;
-    }
-    if (typeof window.FBGetSideState !== 'function') {
+    if (restorePending === null) restorePending = readRDStates();
+    if (!restorePending.length) return;
+    if (typeof window.FBListSideStates !== 'function' && typeof window.FBGetSideState !== 'function') {
       if (attempt < 100) setTimeout(function () { tryRestoreRemoteDesktop(attempt + 1); }, 150);
-      else clearRDState();
+      else { restorePending = []; clearRDState(); }
       return;
     }
-    var st = window.FBGetSideState(saved.side);
-    if (st && st.sid && st.info && rdInfoMatches(st.info, saved.info)) {
-      current = createSession({ sid: st.sid, side: saved.side, info: st.info, restored: true }, saved);
-      current.start();
-      return;
-    }
-    if (st && st.sid && st.info && !rdInfoMatches(st.info, saved.info)) {
-      // 该侧已连接到其他主机，不恢复旧的远程桌面
-      clearRDState();
-      return;
-    }
-    if (attempt < 100) {
-      setTimeout(function () { tryRestoreRemoteDesktop(attempt + 1); }, 150);
-    } else {
-      clearRDState();
+    var remain = [];
+    restorePending.forEach(function (saved) {
+      if (!saved || !saved.side || !saved.info) return;
+      var hit = matchSessionForRecord(saved);
+      if (!hit) { remain.push(saved); return; }
+      var exists = instances.some(function (c) { return c.id === saved.id; });
+      if (exists) return;
+      var ctrl = createSession({ id: saved.id, sid: hit.sid, side: saved.side, info: hit.info, restored: true }, saved);
+      ctrl.start();
+    });
+    restorePending = remain;
+    if (remain.length) {
+      if (attempt < 100) {
+        setTimeout(function () { tryRestoreRemoteDesktop(attempt + 1); }, 150);
+      } else {
+        remain.forEach(function (r) { removeRDState(r.id); });
+        restorePending = [];
+      }
     }
   }
 
   window.FBRemoteDesktop = {
     open: function (ctx) {
-      if (current) current.destroy(false);
-      if (!ctx || !ctx.sid) return;
-      current = createSession(ctx, null);
-      current.start();
+      if (!ctx || !ctx.sid) return null;
+      var ctrl = createSession(ctx, null);
+      ctrl.start();
+      return ctrl;
     },
     close: function () {
-      if (current) current.destroy();
+      instances.slice().forEach(function (c) { c.destroy(); });
+    },
+    list: function () {
+      return instances.map(function (c) { return c.id; });
     },
   };
 

@@ -1,15 +1,15 @@
 {
-  "name": "SSH 文件互传",
-  "short_name": "文件互传",
+  "name": "SSH 文件侠客",
+  "short_name": "文件侠客",
   "description": "基于 SSH 的双机文件互传与 AI 助手",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f3f5f9",
-  "theme_color": "#2563eb",
+  "theme_color": "#4f46e5",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "/icon.svg?v=20261224-xiaoke8",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

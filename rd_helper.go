@@ -38,7 +38,7 @@ st = {
     'seen': None,
     'self_written': None,
     'state': 'readonly',
-    'title': 'SSH 文件互传 · 远程桌面（只读）',
+    'title': 'SSH 文件侠客 · 远程桌面（只读）',
     'desc': '当前为只读查看；点击图标可撤销远程控制',
     'icon': 'computer',
     'conn': None,
@@ -84,10 +84,10 @@ def poll_clip():
 
 def pub_title():
     if st['state'] == 'granted':
-        return 'SSH 文件互传 · 控制中'
+        return 'SSH 文件侠客 · 控制中'
     if st['state'] == 'pending':
-        return 'SSH 文件互传 · 等待确认'
-    return 'SSH 文件互传 · 远程桌面（只读）'
+        return 'SSH 文件侠客 · 等待确认'
+    return 'SSH 文件侠客 · 远程桌面（只读）'
 
 def pub_desc():
     if st['state'] == 'granted':
@@ -617,7 +617,7 @@ func (a *rdAgent) revokeByRemote() {
 	a.cancelDialog()
 	a.releaseAllInputs()
 	if wasActive {
-		go rdNotify("SSH 文件互传", "被控端已通过托盘撤销远程控制")
+		go rdNotify("SSH 文件侠客", "被控端已通过托盘撤销远程控制")
 		a.writeJSON(map[string]any{
 			"type":    "control",
 			"state":   "released",

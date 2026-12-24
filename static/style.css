@@ -57,17 +57,16 @@ body {
   white-space: nowrap;
 }
 
+.brand-name { font-weight: 800; letter-spacing: .3px; }
 .brand-dot {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
+  flex: none;
   border-radius: 10px;
-  background: var(--primary);
-  stroke: white;
-  stroke-width: 2.3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: none;
+  filter: drop-shadow(0 4px 10px rgba(79, 70, 229, 0.32));
+  transition: transform .18s ease, filter .18s ease;
 }
+.brand:hover .brand-dot { transform: translateY(-1px) rotate(-3deg); filter: drop-shadow(0 6px 14px rgba(34, 211, 238, 0.42)); }
 
 .transfer-actions {
   display: flex;
@@ -1617,3 +1616,5 @@ tr.diff-only.selected td, tr.diff-changed.selected td { background: var(--row-se
   overflow: auto;
   margin: 0;
 }
+
+.lang-btn { margin-left: auto; font-weight: 700; letter-spacing: .3px; }

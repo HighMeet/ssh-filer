@@ -1,5 +1,11 @@
 /* ---------- 远程桌面 ---------- */
-.rd-overlay { z-index: 60; padding: 12px; }
+.rd-overlay {
+  z-index: 60;
+  padding: 12px;
+  background: transparent;
+  pointer-events: none;
+}
+.rd-overlay .rd-shell { pointer-events: auto; }
 .rd-shell {
   position: relative;
   width: min(1440px, 96vw);

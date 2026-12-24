@@ -15,3 +15,44 @@
 .intel-grid .changed code:first-of-type { background:#e4555520; }
 .intel-grid .changed code:last-of-type { background:#19b97822; }
 .intel-grid .changed:has(:checked) { outline:2px solid #488cff; outline-offset:-2px; }
+
+/* 文件查看 · 工具栏分类菜单 */
+.viewer-menu-bar { align-items:center; gap:8px; overflow:visible; max-height:none; padding:8px 14px; border-bottom:1px solid var(--border,#d5dbe6); }
+.viewer-menu-label { font-size:12px; color:var(--muted,#64748b); margin-right:2px; }
+.viewer-tool-menu { position:relative; }
+.viewer-tool-menu > summary { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; padding:4px 10px; font-size:12px; }
+.viewer-tool-menu .viewer-tool-panel { position:fixed; left:0; right:auto; top:0; width:min(300px,calc(100vw - 16px)); max-width:calc(100vw - 16px); display:flex; flex-direction:column; gap:4px; padding:8px; background:var(--panel,#fff); border:1px solid var(--border,#d5dbe6); box-shadow:0 12px 34px #142e5026; overflow:auto; z-index:60; }
+.viewer-tool-hint { padding:4px 8px 7px; margin-bottom:2px; font-size:11px; line-height:1.5; color:var(--muted,#64748b); border-bottom:1px solid var(--border,#d5dbe6); }
+.viewer-tool-item { display:flex; flex-direction:column; align-items:flex-start; gap:2px; width:100%; text-align:left; padding:7px 8px; border:0; border-radius:7px; background:transparent; color:var(--text,#1f2937); font:inherit; cursor:pointer; }
+.viewer-tool-item:hover, .viewer-tool-item:focus-visible { background:var(--row-selected,#eff6ff); }
+.viewer-tool-item:disabled { opacity:.55; cursor:wait; }
+.viewer-tool-item strong { font-size:12px; font-weight:600; }
+.viewer-tool-desc { font-size:11px; line-height:1.45; color:var(--muted,#64748b); }
+.viewer-tool-badge { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 5px; border-radius:9px; font-size:10px; line-height:1; background:#e2e8f0; color:#475569; }
+.viewer-tool-badge.hidden { display:none; }
+.viewer-tool-badge.running { background:#dbeafe; color:#1d4ed8; }
+.viewer-tool-menu.is-running > summary { border-color:#488cff; color:#1d4ed8; }
+[data-desk=dark] .viewer-tool-badge { background:#334155; color:#cbd5e1; }
+[data-desk=dark] .viewer-tool-badge.running { background:#1e3a8a; color:#bfdbfe; }
+[data-desk=dark] .viewer-tool-menu.is-running > summary { border-color:#60a5fa; color:#93c5fd; }
+
+/* 文件查看 · 内联格式预览（不另开弹窗） */
+.viewer-format-preview { flex:1; min-height:32vh; max-height:60vh; display:flex; flex-direction:column; }
+.viewer-format-preview.hidden { display:none; }
+.viewer-previewing .viewer-text { display:none; }
+.viewer-format-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--border,#d5dbe6); font-size:12px; background:var(--bg,#f8fafc); flex:none; }
+.viewer-format-head .spacer { flex:1; }
+.viewer-format-title { font-size:12px; }
+.viewer-format-hint { font-size:11px; color:var(--muted,#64748b); }
+.viewer-format-body { flex:1; min-height:0; overflow:auto; padding:10px 14px; background:#fbfdff; color:var(--text,#1f2937); }
+[data-desk=dark] .viewer-format-body { background:#0f172a; }
+.viewer-format-body > pre { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+.viewer-format-body article { font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+.viewer-format-body article h1, .viewer-format-body article h2, .viewer-format-body article h3 { margin:10px 0 6px; line-height:1.35; }
+.viewer-format-body article h1 { font-size:18px; } .viewer-format-body article h2 { font-size:16px; } .viewer-format-body article h3 { font-size:14px; }
+.viewer-format-body article p { margin:6px 0; }
+.viewer-format-body article ul, .viewer-format-body article ol { margin:6px 0; padding-left:22px; }
+.viewer-format-body article pre { padding:8px 10px; background:#8294af18; border-radius:6px; overflow:auto; }
+.viewer-format-body article blockquote { margin:8px 0; padding:4px 10px; border-left:3px solid var(--border,#d5dbe6); color:var(--muted,#64748b); }
+.viewer-format-body article code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; background:#8294af1c; padding:1px 4px; border-radius:4px; }
+.viewer-format-body article pre code { background:transparent; padding:0; }

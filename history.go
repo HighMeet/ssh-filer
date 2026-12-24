@@ -197,7 +197,7 @@ func handleHistoryExport(w http.ResponseWriter, r *http.Request) {
 	}
 	if format == "md" {
 		var sb strings.Builder
-		sb.WriteString("# SSH 文件互传历史报告\n\n")
+		sb.WriteString("# SSH 文件侠客历史报告\n\n")
 		sb.WriteString(fmt.Sprintf("生成时间：%s · 记录数：%d\n\n", time.Now().Format("2006-01-02 15:04:05"), len(items)))
 		sb.WriteString("| 时间 | 状态 | 源 → 目标 | 文件 | 大小 | 结果 |\n|---|---|---|---|---|---|\n")
 		for _, it := range items {
