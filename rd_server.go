@@ -212,6 +212,9 @@ func rdAgentCommand(env rdEnvInfo) string {
 	if env.XAUTHORITY != "" {
 		b.WriteString("export XAUTHORITY=" + shQuote(env.XAUTHORITY) + "\n")
 	}
+	if ice := rdAgentICEEnv(); ice != "" {
+		b.WriteString("export FILEBRIDGE_RD_ICE=" + shQuote(ice) + "\n")
+	}
 	b.WriteString("exec " + shQuote(env.AgentPath) + " -agent -display " + shQuote(env.Display))
 	if rdAutoApproveFlag {
 		b.WriteString(" -auto-approve")
@@ -290,14 +293,15 @@ func handleRDPrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{
-		"ok":        true,
-		"display":   env.Display,
-		"ffmpeg":    env.HasFFmpeg,
-		"xdotool":   env.HasXdotool,
-		"zenity":    env.HasZenity,
-		"xmessage":  env.HasXmessage,
-		"arch":      env.Arch,
-		"agentPath": env.AgentPath,
+		"ok":         true,
+		"display":    env.Display,
+		"ffmpeg":     env.HasFFmpeg,
+		"xdotool":    env.HasXdotool,
+		"zenity":     env.HasZenity,
+		"xmessage":   env.HasXmessage,
+		"arch":       env.Arch,
+		"agentPath":  env.AgentPath,
+		"iceServers": rdBrowserICEServers(),
 	})
 }
 
@@ -363,9 +367,15 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 
 	// Agent -> 浏览器
 	go func() {
+		explicitErr := false
 		for {
 			typ, payload, rerr := rdReadFrame(agent.stdout)
 			if rerr != nil {
+				if explicitErr {
+					// 被控端已发送明确错误（例如托盘断开/主动撤销），不再覆盖其提示
+					done <- ""
+					return
+				}
 				msg := "远端桌面已结束"
 				if tail := strings.TrimSpace(agent.stderr.String()); tail != "" {
 					msg += "：" + tail
@@ -380,6 +390,12 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case rdMsgJSON:
+				var probe struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(payload, &probe) == nil && probe.Type == "error" {
+					explicitErr = true
+				}
 				if werr := writer.text(payload); werr != nil {
 					done <- ""
 					return
@@ -407,7 +423,7 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 			switch msg.Type {
 			case "ping":
 				writer.json(map[string]any{"type": "pong", "t": msg.T})
-			case "input", "control", "quality", "rtc":
+			case "input", "control", "quality", "rtc", "clipboard":
 				line := append(append([]byte{}, data...), '\n')
 				if _, werr := agent.stdin.Write(line); werr != nil {
 					done <- "远端桌面连接已断开"

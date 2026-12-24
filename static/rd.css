@@ -1,6 +1,7 @@
 /* ---------- 远程桌面 ---------- */
 .rd-overlay { z-index: 60; padding: 12px; }
 .rd-shell {
+  position: relative;
   width: min(1440px, 96vw);
   height: min(900px, 92vh);
   background: var(--panel);
@@ -131,6 +132,39 @@
   cursor: default;
 }
 .rd-viewport.rd-rtc .rd-canvas { opacity: 0; }
+.rd-clip-panel {
+  position: absolute;
+  right: 12px;
+  top: 54px;
+  z-index: 30;
+  width: min(360px, calc(100vw - 48px));
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
+}
+.rd-clip-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.rd-clip-head .rd-spacer { flex: 1; }
+.rd-clip-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.rd-clip-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.rd-clip-text {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel);
+}
+.rd-clip-status { font-size: 12px; color: var(--muted); word-break: break-all; }
 .rd-msg {
   position: absolute;
   left: 50%;

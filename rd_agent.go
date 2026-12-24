@@ -115,6 +115,9 @@ type rdAgent struct {
 	rtcMu        sync.Mutex
 	rtc          *rdRTCPeer
 	rtcActive    atomic.Bool
+	helperMu     sync.Mutex
+	helper       *rdHelper
+	clipAuto     bool
 }
 
 // runRDAgent 是被控端入口：由 `filebridge -agent` 启动，通过 stdin/stdout 与服务端通信。
@@ -149,6 +152,12 @@ func runRDAgent(opts rdAgentOptions) error {
 	if x, err := startXdo(a.display, a.xauth); err == nil {
 		a.xdo = x
 	}
+	if h, err := startRDHelper(a); err == nil {
+		a.helperMu.Lock()
+		a.helper = h
+		a.helperMu.Unlock()
+		go a.helperLoop(h)
+	}
 	defer a.stop()
 	// SSH 通道关闭/服务重启时可能收到 SIGHUP/SIGTERM：先清理子进程（ffmpeg/xdotool/确认弹窗）再退出
 	sigCh := make(chan os.Signal, 1)
@@ -166,6 +175,8 @@ func runRDAgent(opts rdAgentOptions) error {
 		"control":      a.control,
 		"encoder":      a.enc.Label,
 		"rtcSupported": true,
+		"clipboard":    a.helperAvailable(),
+		"tray":         a.helperAvailable(),
 	})
 	a.startEncoder(rdPresetOf(opts.Preset))
 
@@ -207,6 +218,13 @@ func (a *rdAgent) stop() {
 		}
 		a.encMu.Unlock()
 		a.releaseAllInputs()
+		a.helperMu.Lock()
+		h := a.helper
+		a.helper = nil
+		a.helperMu.Unlock()
+		if h != nil {
+			h.close()
+		}
 		a.xdoMu.Lock()
 		if a.xdo != nil {
 			a.xdo.close()
@@ -250,6 +268,8 @@ func (a *rdAgent) handleCommand(cmd rdInputCmd) {
 		}
 	case "quality":
 		a.startEncoder(rdPresetOf(cmd.Preset))
+	case "clipboard":
+		a.handleClipboard(cmd)
 	}
 }
 
@@ -268,6 +288,7 @@ func (a *rdAgent) requestControl() {
 	}
 	a.control = rdControlPending
 	a.ctlMu.Unlock()
+	a.updateTrayState()
 	a.writeJSON(map[string]any{"type": "control", "state": "pending"})
 	go a.promptControl()
 }
@@ -335,6 +356,7 @@ func (a *rdAgent) promptControl() {
 			})
 			if canceled {
 				a.dropPendingControl()
+				a.updateTrayState()
 				return
 			}
 			if ok {
@@ -357,6 +379,7 @@ func (a *rdAgent) promptControl() {
 			})
 			if canceled {
 				a.dropPendingControl()
+				a.updateTrayState()
 				return
 			}
 			if ok {
@@ -378,6 +401,7 @@ func (a *rdAgent) promptControl() {
 		}
 		a.control = rdControlGranted
 		a.ctlMu.Unlock()
+		a.updateTrayState()
 		go rdNotify("SSH 文件互传", "远程桌面控制已开启")
 		a.writeJSON(map[string]any{"type": "control", "state": "granted"})
 		return
@@ -391,6 +415,7 @@ func (a *rdAgent) promptControl() {
 	if wasPending {
 		a.writeJSON(map[string]any{"type": "control", "state": "denied", "message": reason})
 	}
+	a.updateTrayState()
 }
 
 func (a *rdAgent) releaseControl() {
@@ -405,6 +430,7 @@ func (a *rdAgent) releaseControl() {
 	if wasGranted {
 		go rdNotify("SSH 文件互传", "远程桌面控制已结束")
 	}
+	a.updateTrayState()
 	a.writeJSON(map[string]any{"type": "control", "state": "released"})
 }
 

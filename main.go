@@ -531,6 +531,12 @@ func main() {
 	agentDisplay := flag.String("display", "", "被控端 X11 显示（如 :0，留空自动探测）")
 	agentAutoApprove := flag.Bool("auto-approve", false, "被控端自动同意远程控制请求（仅自动化测试/受控环境使用）")
 	rdAutoApprove := flag.Bool("rd-auto-approve", false, "服务端启动被控端时自动同意控制请求（仅自动化测试/受控环境使用）")
+	rdStun := flag.String("rd-stun", "stun:stun.cloudflare.com:3478", "STUN 服务器 URL，多个用逗号分隔；留空禁用")
+	rdTurn := flag.String("rd-turn", "", "外部 TURN 中继服务器 URL，多个用逗号分隔（如 turn:turn.example.com:3478?transport=udp）")
+	rdTurnUser := flag.String("rd-turn-user", os.Getenv("FILEBRIDGE_RD_TURN_USER"), "TURN 用户名（也可用环境变量 FILEBRIDGE_RD_TURN_USER）")
+	rdTurnPass := flag.String("rd-turn-pass", os.Getenv("FILEBRIDGE_RD_TURN_PASS"), "TURN 密码（也可用环境变量 FILEBRIDGE_RD_TURN_PASS）")
+	rdTurnListen := flag.String("rd-turn-listen", envOr("FILEBRIDGE_RD_TURN_LISTEN", ":3478"), "内置 TURN 中继监听地址（如 :3478；留空禁用；也可用环境变量 FILEBRIDGE_RD_TURN_LISTEN）")
+	rdTurnPublicIP := flag.String("rd-turn-public-ip", os.Getenv("FILEBRIDGE_RD_TURN_PUBLIC_IP"), "内置 TURN 公布给对端的 IP（留空自动探测；公网部署请填写公网 IP 并放行 UDP 端口）")
 	flag.Parse()
 
 	if *agentMode {
@@ -544,6 +550,7 @@ func main() {
 		return
 	}
 	rdAutoApproveFlag = *rdAutoApprove
+	rdSetupNetwork(*rdStun, *rdTurn, *rdTurnUser, *rdTurnPass, *rdTurnListen, *rdTurnPublicIP)
 
 	mux := http.NewServeMux()
 	registerProtect(mux)

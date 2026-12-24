@@ -98,6 +98,8 @@ type rdInputCmd struct {
 	DeltaY  int     `json:"deltaY"`
 	Code    string  `json:"code"` // KeyboardEvent.code
 	Preset  string  `json:"preset"`
+	Text    string  `json:"text"`
+	Enabled bool    `json:"enabled"`
 	Message string  `json:"message"`
 	T       any     `json:"t"`
 }

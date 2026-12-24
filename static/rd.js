@@ -52,6 +52,7 @@
       '          <option value="sharp">清晰 60fps</option>' +
       '        </select>' +
       '      </label>' +
+      '      <button class="btn small" data-rd="clipBtn" title="与本机同步远端文本剪贴板（需控制权限）">剪贴板</button>' +
       '      <button class="btn small" data-rd="statsBtn" title="显示或隐藏性能指标">性能</button>' +
       '      <button class="btn small" data-rd="fullscreen" title="全屏显示远程桌面">全屏</button>' +
       '      <button class="btn small primary" data-rd="control" title="申请鼠标键盘控制权限">申请控制</button>' +
@@ -67,6 +68,16 @@
       '    <div class="rd-stats hidden" data-rd="stats"></div>' +
       '    <div class="rd-toast hidden" data-rd="toast"></div>' +
       '    <div class="rd-hint" data-rd="hint">只读模式：正在查看远端画面</div>' +
+      '  </div>' +
+      '  <div class="rd-clip-panel hidden" data-rd="clipPanel">' +
+      '    <div class="rd-clip-head"><strong>剪贴板同步</strong><span class="rd-spacer"></span><button class="btn small" data-rd="clipClose">收起</button></div>' +
+      '    <label class="rd-clip-auto"><input type="checkbox" data-rd="clipAuto"> 自动双向同步（控制中生效）</label>' +
+      '    <div class="rd-clip-actions">' +
+      '      <button class="btn small primary" data-rd="clipSend">发送本机剪贴板</button>' +
+      '      <button class="btn small" data-rd="clipGet">读取远端剪贴板</button>' +
+      '    </div>' +
+      '    <textarea class="rd-clip-text" data-rd="clipText" rows="3" spellcheck="false" placeholder="远端剪贴板文本会显示在这里；也可在此粘贴文本后点击发送"></textarea>' +
+      '    <div class="rd-clip-status" data-rd="clipStatus">仅支持文本；需先在被控端允许控制</div>' +
       '  </div>' +
       '</div>';
     document.body.appendChild(overlay);
@@ -98,6 +109,9 @@
       rtcDisabled: false,
       rtcGotFrame: false,
       rtcRtt: 0,
+      icePath: '',
+      clipAuto: false,
+      clipboardSupported: false,
       p2pLastTotal: 0,
       p2pLastAt: 0,
       // 统计
@@ -345,7 +359,7 @@
     }
 
     function fallbackFromRTC(reason) {
-      if (state.destroyed) return;
+      if (state.destroyed || state.fatal) return;
       if (!state.rtc) return;
       stopRTC(true);
       state.rtcDisabled = true;
@@ -427,7 +441,12 @@
       if (state.rtcDisabled || state.rtc || typeof RTCPeerConnection === 'undefined') return;
       var pc;
       try {
-        pc = new RTCPeerConnection({ iceServers: [] });
+        var iceServers = (state.prep && state.prep.iceServers) || [];
+        var forceRelay = /[?&]rd_relay=1/.test(location.search);
+        pc = new RTCPeerConnection({
+          iceServers: iceServers,
+          iceTransportPolicy: forceRelay ? 'relay' : 'all',
+        });
       } catch (e) {
         state.rtcDisabled = true;
         return;
@@ -462,7 +481,7 @@
         rtc.dc.onclose = function () { if (state.rtc === rtc) rtc.dcOpen = false; };
       }
       pc.onconnectionstatechange = function () {
-        if (state.rtc !== rtc) return;
+        if (state.fatal || state.destroyed || state.rtc !== rtc) return;
         var st = pc.connectionState;
         if (st === 'connected') {
           rtc.connected = true;
@@ -534,8 +553,12 @@
         case 'ready':
           state.screen = { width: msg.screenWidth, height: msg.screenHeight, display: msg.display };
           if (msg.encoder) state.encoder = msg.encoder;
+          if (msg.clipboard) state.clipboardSupported = true;
           if (msg.rtcSupported) startRTC();
           else state.rtcDisabled = true;
+          break;
+        case 'clipboard':
+          handleClipboardMsg(msg);
           break;
         case 'config':
           configureDecoder(msg);
@@ -555,6 +578,7 @@
           break;
         case 'error':
           state.fatal = true;
+          stopRTC(false);
           paintControl('disconnected');
           closeDecoder();
           setMsg('远端桌面错误：' + (msg.message || '未知错误'), true);
@@ -579,7 +603,7 @@
       } else if (msg.state === 'released') {
         clearLocalInput();
         paintControl('released');
-        showToast('已释放控制');
+        showToast(msg.message || '已释放控制');
       } else if (msg.state === 'readonly') {
         paintControl('readonly');
       }
@@ -742,6 +766,116 @@
     });
     window.addEventListener('blur', onBlur);
 
+    // ---------- 剪贴板同步（文本） ----------
+    function setClipStatus(text) {
+      if (text) refs.clipStatus.textContent = text;
+    }
+
+    function handleClipboardMsg(msg) {
+      if (!msg || !msg.action) return;
+      if (msg.action === 'ack') {
+        if (msg.ok) {
+          setClipStatus(msg.message || '剪贴板已同步');
+        } else {
+          setClipStatus(msg.message || '剪贴板操作失败');
+          showToast(msg.message || '剪贴板操作失败');
+        }
+        return;
+      }
+      if (msg.action === 'data' || msg.action === 'change') {
+        var text = msg.text || '';
+        refs.clipText.value = text;
+        var writeLocal = state.clipAuto || msg.action === 'data';
+        if (writeLocal && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            setClipStatus(msg.action === 'change' ? '已自动同步远端剪贴板到本机' : '已写入本机剪贴板');
+          }).catch(function () {
+            setClipStatus('已读取远端剪贴板（' + text.length + ' 字符），浏览器未能自动写入，请手动复制');
+          });
+        } else {
+          setClipStatus('已读取远端剪贴板（' + text.length + ' 字符）');
+        }
+        if (msg.action === 'change') showToast('远端剪贴板已同步');
+      }
+    }
+
+    refs.clipBtn.addEventListener('click', function () {
+      var showing = !refs.clipPanel.classList.contains('hidden');
+      refs.clipPanel.classList.toggle('hidden', showing);
+      if (showing) return;
+      if (!state.clipboardSupported) {
+        setClipStatus('被控端未提供剪贴板组件（需要 python3-gi/GTK），暂不可同步');
+      } else if (state.control !== 'granted') {
+        setClipStatus('仅支持文本；需先在被控端允许控制');
+      } else {
+        setClipStatus('仅支持文本；' + (state.clipAuto ? '自动同步已开启' : '可发送/读取剪贴板'));
+      }
+    });
+    refs.clipClose.addEventListener('click', function () { refs.clipPanel.classList.add('hidden'); });
+
+    refs.clipAuto.addEventListener('change', function () {
+      state.clipAuto = refs.clipAuto.checked;
+      send({ type: 'clipboard', action: 'auto', enabled: state.clipAuto });
+      setClipStatus(state.clipAuto ? '自动同步已开启（获得控制后生效）' : '自动同步已关闭');
+    });
+
+    refs.clipSend.addEventListener('click', async function () {
+      if (state.control !== 'granted') {
+        setClipStatus('请先获得控制权限');
+        showToast('请先获得控制权限');
+        return;
+      }
+      if (!state.clipboardSupported) {
+        setClipStatus('被控端未提供剪贴板组件，无法发送');
+        return;
+      }
+      var text = '';
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText();
+      } catch (e) {
+        text = '';
+      }
+      if (!text && refs.clipText.value) text = refs.clipText.value;
+      if (!text) {
+        setClipStatus('无法读取本机剪贴板，请在下框粘贴文本后再发送');
+        showToast('无法读取本机剪贴板：可在文本框粘贴后发送');
+        return;
+      }
+      setClipStatus('正在发送 ' + text.length + ' 个字符到远端…');
+      send({ type: 'clipboard', action: 'set', text: text });
+    });
+
+    refs.clipGet.addEventListener('click', function () {
+      if (state.control !== 'granted') {
+        setClipStatus('请先获得控制权限');
+        showToast('请先获得控制权限');
+        return;
+      }
+      if (!state.clipboardSupported) {
+        setClipStatus('被控端未提供剪贴板组件，无法读取');
+        return;
+      }
+      setClipStatus('正在读取远端剪贴板…');
+      send({ type: 'clipboard', action: 'get' });
+    });
+
+    // 浏览器内复制时，自动把复制的文本发送到远端（需开启自动同步且拥有控制权）
+    overlay.addEventListener('copy', function (e) {
+      if (!state.clipAuto || state.control !== 'granted') return;
+      var text = '';
+      try {
+        if (e.clipboardData) text = e.clipboardData.getData('text/plain');
+      } catch (err) { /* 忽略 */ }
+      if (!text) {
+        var sel = window.getSelection ? window.getSelection() : null;
+        text = sel ? String(sel) : '';
+      }
+      if (text) {
+        send({ type: 'clipboard', action: 'set', text: text });
+        setClipStatus('已同步本机复制的文本到远端');
+      }
+    });
+
     // ---------- 工具栏 ----------
     refs.close.addEventListener('click', function () { destroy(); });
 
@@ -826,7 +960,12 @@
               if (!best || s.nominated) best = s;
             }
           });
-          if (best) state.rtcRtt = Math.round(best.currentRoundTripTime * 1000);
+          if (best) {
+            state.rtcRtt = Math.round(best.currentRoundTripTime * 1000);
+            var lc = best.localCandidateId ? report.get(best.localCandidateId) : null;
+            var rc = best.remoteCandidateId ? report.get(best.remoteCandidateId) : null;
+            if (lc && rc) state.icePath = (lc.candidateType || '?') + ' ↔ ' + (rc.candidateType || '?');
+          }
         }).catch(function () { if (state.rtc) state.rtc.statsBusy = false; });
       }
       var rxRow = p2p
@@ -834,6 +973,7 @@
         : Math.round(kbps) + ' kbps';
       var rows = [
         ['传输通道', p2p ? 'P2P 直连 (WebRTC/UDP)' : 'SSH 中继 (WebSocket/TCP)'],
+        ['ICE 路径', p2p ? (state.icePath || '协商中…') : '—'],
         ['输入通道', (state.rtc && state.rtc.dc && state.rtc.dc.readyState === 'open') ? 'DataChannel (P2P)' : 'WebSocket'],
         ['编码器', state.encoder || '—'],
         ['画质', (PRESET_LABELS[state.preset] || state.preset || '—')],

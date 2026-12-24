@@ -67,7 +67,15 @@ func (a *rdAgent) startRTC(offer rtcSessionDesc) {
 		return
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	cfg := webrtc.Configuration{}
+	for _, s := range rdLoadAgentICEServers() {
+		cfg.ICEServers = append(cfg.ICEServers, webrtc.ICEServer{
+			URLs:       s.URLs,
+			Username:   s.Username,
+			Credential: s.Credential,
+		})
+	}
+	pc, err := api.NewPeerConnection(cfg)
 	if err != nil {
 		a.rtcFail("创建 WebRTC 会话失败：" + err.Error())
 		return
