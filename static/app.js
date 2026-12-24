@@ -7064,5 +7064,25 @@ function initOps() {
     return out;
   };
 
+  // 供远程桌面模块在刷新后恢复多个远程桌面窗口：返回该侧所有已连接的会话
+  window.FBListSideStates = function (side) {
+    const list = (state.sessions && state.sessions[side]) || [];
+    const out = [];
+    list.forEach(function (s) {
+      if (!s || !s.connected || !s.sid) return;
+      out.push({
+        sid: s.sid,
+        side: side,
+        info: s.info ? { user: s.info.user, host: s.info.host, port: s.info.port } : null,
+        connected: true,
+      });
+    });
+    if (!out.length) {
+      const one = window.FBGetSideState(side);
+      if (one) out.push(one);
+    }
+    return out;
+  };
+
   document.addEventListener('DOMContentLoaded', init);
 })();
