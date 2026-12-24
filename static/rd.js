@@ -42,13 +42,14 @@
       '      <strong>远程桌面</strong>' +
       '      <span class="rd-target" data-rd="target"></span>' +
       '      <span class="rd-state rd-readonly" data-rd="state">只读画面</span>' +
+      '      <span class="rd-transport" data-rd="transport">SSH 中继</span>' +
       '    </div>' +
       '    <div class="rd-tools">' +
       '      <label class="rd-field">画质' +
       '        <select data-rd="quality">' +
-      '          <option value="smooth">流畅</option>' +
-      '          <option value="balanced" selected>均衡</option>' +
-      '          <option value="sharp">清晰</option>' +
+      '          <option value="smooth">流畅 30fps</option>' +
+      '          <option value="balanced" selected>均衡 60fps</option>' +
+      '          <option value="sharp">清晰 60fps</option>' +
       '        </select>' +
       '      </label>' +
       '      <button class="btn small" data-rd="statsBtn" title="显示或隐藏性能指标">性能</button>' +
@@ -58,7 +59,10 @@
       '    </div>' +
       '  </div>' +
       '  <div class="rd-stage" data-rd="stage">' +
-      '    <canvas class="rd-canvas" data-rd="canvas" tabindex="0"></canvas>' +
+      '    <div class="rd-viewport" data-rd="viewport">' +
+      '      <video class="rd-video hidden" data-rd="video" muted playsinline autoplay></video>' +
+      '      <canvas class="rd-canvas" data-rd="canvas" tabindex="0"></canvas>' +
+      '    </div>' +
       '    <div class="rd-msg" data-rd="msg">正在准备远端组件…</div>' +
       '    <div class="rd-stats hidden" data-rd="stats"></div>' +
       '    <div class="rd-toast hidden" data-rd="toast"></div>' +
@@ -79,6 +83,8 @@
       lastConfig: null,
       videoW: 0,
       videoH: 0,
+      expectedW: 0,
+      expectedH: 0,
       control: 'readonly',
       preset: 'balanced',
       hasFrame: false,
@@ -86,6 +92,14 @@
       rtt: 0,
       screen: null,
       agentStats: null,
+      encoder: '',
+      transport: 'relay',
+      rtc: null,
+      rtcDisabled: false,
+      rtcGotFrame: false,
+      rtcRtt: 0,
+      p2pLastTotal: 0,
+      p2pLastAt: 0,
       // 统计
       rxBytes: 0,
       drawnFrames: 0,
@@ -132,8 +146,14 @@
       var scale = Math.min(rect.width / state.videoW, rect.height / state.videoH);
       var w = Math.max(1, Math.floor(state.videoW * scale));
       var h = Math.max(1, Math.floor(state.videoH * scale));
-      refs.canvas.style.width = w + 'px';
-      refs.canvas.style.height = h + 'px';
+      refs.viewport.style.width = w + 'px';
+      refs.viewport.style.height = h + 'px';
+    }
+
+    function updateTransportUI() {
+      var p2p = state.transport === 'p2p';
+      refs.transport.textContent = p2p ? 'P2P 直连' : 'SSH 中继';
+      refs.transport.classList.toggle('rd-p2p', p2p);
     }
 
     function paintControl(name) {
@@ -189,6 +209,27 @@
 
     function configureDecoder(msg) {
       if (!msg || !msg.codec || !msg.description) return;
+      state.lastConfig = {
+        codec: msg.codec,
+        description: msg.description,
+        width: msg.width,
+        height: msg.height,
+        preset: msg.preset,
+      };
+      if (msg.encoder) state.encoder = msg.encoder;
+      if (msg.width && msg.height) {
+        state.expectedW = msg.width;
+        state.expectedH = msg.height;
+      }
+      if (msg.preset && PRESET_LABELS[msg.preset]) {
+        state.preset = msg.preset;
+        refs.quality.value = msg.preset;
+      }
+      if (state.rtc && state.rtc.active) {
+        // P2P 直连下由浏览器原生 WebRTC 解码，无需再创建 WebCodecs 解码器
+        syncRTCVideoSize();
+        return;
+      }
       closeDecoder();
       try {
         state.decoder = new VideoDecoder({
@@ -205,23 +246,12 @@
           description: b64ToBytes(msg.description),
           optimizeForLatency: true,
         });
-        state.lastConfig = {
-          codec: msg.codec,
-          description: msg.description,
-          width: msg.width,
-          height: msg.height,
-          preset: msg.preset,
-        };
         if (msg.width && msg.height) {
           state.videoW = msg.width;
           state.videoH = msg.height;
           if (refs.canvas.width !== msg.width) refs.canvas.width = msg.width;
           if (refs.canvas.height !== msg.height) refs.canvas.height = msg.height;
           fitCanvas();
-        }
-        if (msg.preset && PRESET_LABELS[msg.preset]) {
-          state.preset = msg.preset;
-          refs.quality.value = msg.preset;
         }
       } catch (err) {
         closeDecoder();
@@ -260,6 +290,7 @@
     }
 
     function handleBinary(ab) {
+      if (state.rtc && state.rtc.active) return; // 已走 P2P 直连
       if (ab.byteLength < 9) return;
       state.rxBytesTotal += ab.byteLength;
       var view = new DataView(ab);
@@ -295,6 +326,192 @@
       }
     }
 
+    // ---------- WebRTC P2P 直连（视频 UDP 直传 + DataChannel 输入） ----------
+    function stopRTC(sendClose) {
+      var rtc = state.rtc;
+      state.rtc = null;
+      if (!rtc) return;
+      if (rtc.fallbackTimer) { clearTimeout(rtc.fallbackTimer); rtc.fallbackTimer = 0; }
+      if (rtc.discTimer) { clearTimeout(rtc.discTimer); rtc.discTimer = 0; }
+      if (sendClose) send({ type: 'rtc', action: 'close' });
+      try { if (rtc.dc) rtc.dc.close(); } catch (e) { /* 忽略 */ }
+      try { if (rtc.pc) rtc.pc.close(); } catch (e) { /* 忽略 */ }
+      try { refs.video.pause(); } catch (e) { /* 忽略 */ }
+      try { refs.video.srcObject = null; } catch (e) { /* 忽略 */ }
+      refs.video.classList.add('hidden');
+      refs.viewport.classList.remove('rd-rtc');
+      state.transport = 'relay';
+      updateTransportUI();
+    }
+
+    function fallbackFromRTC(reason) {
+      if (state.destroyed) return;
+      if (!state.rtc) return;
+      stopRTC(true);
+      state.rtcDisabled = true;
+      state.transport = 'relay';
+      updateTransportUI();
+      state.hasFrame = false;
+      closeDecoder();
+      setMsg('正在切换 SSH 中继模式…');
+      showToast(reason || 'P2P 直连不可用，已切换中继模式');
+      resync(true);
+    }
+
+    // syncRTCVideoSize 按配置的显示尺寸布局，并裁掉硬件编码补齐到 16 倍数的边缘区域
+    function syncRTCVideoSize() {
+      var rtc = state.rtc;
+      if (!rtc || !rtc.active) return;
+      var vw = refs.video.videoWidth;
+      var vh = refs.video.videoHeight;
+      if (!vw || !vh) return;
+      var ew = state.expectedW || vw;
+      var eh = state.expectedH || vh;
+      state.videoW = ew;
+      state.videoH = eh;
+      refs.canvas.width = ew;
+      refs.canvas.height = eh;
+      refs.video.style.width = vw > ew ? ((vw / ew) * 100) + '%' : '100%';
+      refs.video.style.height = vh > eh ? ((vh / eh) * 100) + '%' : '100%';
+      fitCanvas();
+      state.hasFrame = true;
+      hideMsg();
+    }
+
+    function startVideoFrameCounting(rtc) {
+      if (!refs.video.requestVideoFrameCallback) return;
+      function onFrame() {
+        if (state.rtc !== rtc || !rtc.active) return;
+        state.drawnFrames++;
+        state.rtcGotFrame = true;
+        var vw = refs.video.videoWidth;
+        var vh = refs.video.videoHeight;
+        if (vw && vh && (vw !== rtc.vw || vh !== rtc.vh ||
+            state.expectedW !== state.videoW || state.expectedH !== state.videoH)) {
+          rtc.vw = vw;
+          rtc.vh = vh;
+          syncRTCVideoSize();
+        }
+        if (!state.hasFrame) {
+          state.hasFrame = true;
+          hideMsg();
+        }
+        refs.video.requestVideoFrameCallback(onFrame);
+      }
+      refs.video.requestVideoFrameCallback(onFrame);
+    }
+
+    function activateRTCVideo(rtc) {
+      if (state.rtc !== rtc || rtc.active) return;
+      rtc.active = true;
+      state.transport = 'p2p';
+      updateTransportUI();
+      state.hasFrame = false;
+      state.rtcGotFrame = false;
+      state.p2pLastTotal = 0;
+      state.p2pLastAt = performance.now();
+      refs.viewport.classList.add('rd-rtc');
+      closeDecoder();
+      startVideoFrameCounting(rtc);
+      refs.video.onloadedmetadata = function () { if (state.rtc === rtc && rtc.active) syncRTCVideoSize(); };
+      if (refs.video.videoWidth) syncRTCVideoSize();
+      setTimeout(function () {
+        if (state.rtc === rtc && rtc.active && !state.rtcGotFrame && !refs.video.videoWidth) {
+          fallbackFromRTC('P2P 视频解码未就绪，已切换中继模式');
+        }
+      }, 1800);
+      showToast('已启用 P2P 直连（UDP）');
+    }
+
+    function startRTC() {
+      if (state.rtcDisabled || state.rtc || typeof RTCPeerConnection === 'undefined') return;
+      var pc;
+      try {
+        pc = new RTCPeerConnection({ iceServers: [] });
+      } catch (e) {
+        state.rtcDisabled = true;
+        return;
+      }
+      var rtc = { pc: pc, dc: null, active: false, connected: false, fallbackTimer: 0, discTimer: 0, offerSent: false, pendingCandidates: [] };
+      state.rtc = rtc;
+      try { rtc.dc = pc.createDataChannel('input', { ordered: true }); } catch (e) { rtc.dc = null; }
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.onicecandidate = function (e) {
+        if (state.rtc !== rtc || !e.candidate) return;
+        var c = e.candidate.toJSON();
+        if (!rtc.offerSent) rtc.pendingCandidates.push(c);
+        else send({ type: 'rtc', action: 'candidate', candidate: c });
+      };
+      pc.ontrack = function (e) {
+        if (state.rtc !== rtc) return;
+        var stream = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
+        refs.video.srcObject = stream;
+        refs.video.muted = true;
+        refs.video.classList.remove('hidden');
+        try { var p = refs.video.play(); if (p && p.catch) p.catch(function () {}); } catch (err) { /* 忽略 */ }
+        try {
+          var rcv = e.receiver;
+          if (rcv) {
+            rcv.jitterBufferTarget = 0;
+            if ('playoutDelayHint' in rcv) rcv.playoutDelayHint = 0;
+          }
+        } catch (err) { /* 忽略 */ }
+      };
+      if (rtc.dc) {
+        rtc.dc.onopen = function () { if (state.rtc === rtc) rtc.dcOpen = true; };
+        rtc.dc.onclose = function () { if (state.rtc === rtc) rtc.dcOpen = false; };
+      }
+      pc.onconnectionstatechange = function () {
+        if (state.rtc !== rtc) return;
+        var st = pc.connectionState;
+        if (st === 'connected') {
+          rtc.connected = true;
+          if (rtc.fallbackTimer) { clearTimeout(rtc.fallbackTimer); rtc.fallbackTimer = 0; }
+          if (rtc.discTimer) { clearTimeout(rtc.discTimer); rtc.discTimer = 0; }
+          activateRTCVideo(rtc);
+        } else if (st === 'failed' || st === 'closed') {
+          fallbackFromRTC('P2P 直连失败，已切换中继模式');
+        } else if (st === 'disconnected') {
+          if (rtc.discTimer) clearTimeout(rtc.discTimer);
+          rtc.discTimer = setTimeout(function () {
+            if (state.rtc === rtc && pc.connectionState !== 'connected') {
+              fallbackFromRTC('P2P 连接中断，已切换中继模式');
+            }
+          }, 2000);
+        }
+      };
+      rtc.fallbackTimer = setTimeout(function () {
+        if (state.rtc === rtc && !rtc.connected) fallbackFromRTC('P2P 建连超时，已切换中继模式');
+      }, 5000);
+      pc.createOffer().then(function (offer) {
+        if (state.rtc !== rtc) return null;
+        return pc.setLocalDescription(offer).then(function () { return offer; });
+      }).then(function (offer) {
+        if (!offer || state.rtc !== rtc) return;
+        rtc.offerSent = true;
+        send({ type: 'rtc', action: 'offer', sdp: { type: 'offer', sdp: offer.sdp } });
+        rtc.pendingCandidates.forEach(function (c) { send({ type: 'rtc', action: 'candidate', candidate: c }); });
+        rtc.pendingCandidates = [];
+      }).catch(function () {
+        if (state.rtc === rtc) fallbackFromRTC('WebRTC 初始化失败，继续使用中继模式');
+      });
+    }
+
+    function handleRTCSignal(msg) {
+      var rtc = state.rtc;
+      if (msg.action === 'answer') {
+        if (!rtc || !msg.sdp) return;
+        rtc.pc.setRemoteDescription(msg.sdp).catch(function () {
+          if (state.rtc === rtc) fallbackFromRTC('WebRTC 协商失败，继续使用中继模式');
+        });
+      } else if (msg.action === 'candidate') {
+        if (!rtc || !msg.candidate) return;
+        rtc.pc.addIceCandidate(msg.candidate).catch(function () {});
+      } else if (msg.action === 'state') {
+        if (msg.state === 'failed' && rtc) fallbackFromRTC('被控端 WebRTC 异常，已切换中继模式');
+      }
+    }
+
     // ---------- WebSocket 收发 ----------
     function send(obj) {
       if (state.ws && state.ws.readyState === 1) {
@@ -302,7 +519,11 @@
       }
     }
     function sendInput(obj) {
-      send(Object.assign({ type: 'input' }, obj));
+      var msg = Object.assign({ type: 'input' }, obj);
+      if (state.rtc && state.rtc.active && state.rtc.dc && state.rtc.dc.readyState === 'open') {
+        try { state.rtc.dc.send(JSON.stringify(msg)); return; } catch (e) { /* 退回 WebSocket */ }
+      }
+      send(msg);
     }
 
     function handleText(raw) {
@@ -312,12 +533,19 @@
       switch (msg.type) {
         case 'ready':
           state.screen = { width: msg.screenWidth, height: msg.screenHeight, display: msg.display };
+          if (msg.encoder) state.encoder = msg.encoder;
+          if (msg.rtcSupported) startRTC();
+          else state.rtcDisabled = true;
           break;
         case 'config':
           configureDecoder(msg);
           break;
         case 'stats':
           state.agentStats = msg;
+          if (msg.encoder) state.encoder = msg.encoder;
+          break;
+        case 'rtc':
+          handleRTCSignal(msg);
           break;
         case 'control':
           handleControlState(msg);
@@ -389,6 +617,7 @@
         if (state.destroyed) return;
         clearInterval(state.pingTimer);
         state.pingTimer = null;
+        stopRTC(false);
         closeDecoder();
         paintControl('disconnected');
         if (!state.fatal) setMsg('连接已断开', true);
@@ -565,14 +794,56 @@
       state.statAt = now;
       state.statDrawn = state.drawnFrames;
       state.statBytes = state.rxBytesTotal;
+
+      var p2p = state.transport === 'p2p';
+      if (p2p) {
+        try {
+          var q = refs.video.getVideoPlaybackQuality ? refs.video.getVideoPlaybackQuality() : null;
+          if (q) {
+            var total = q.totalVideoFrames || 0;
+            if (!state.p2pLastTotal) {
+              state.p2pLastTotal = total;
+              state.p2pLastAt = now;
+              fps = 0;
+            } else {
+              var pdt = Math.max(0.1, (now - state.p2pLastAt) / 1000);
+              fps = (total - state.p2pLastTotal) / pdt;
+              state.p2pLastTotal = total;
+              state.p2pLastAt = now;
+            }
+          }
+        } catch (err) { /* 回退到帧回调计数 */ }
+      }
+      if (p2p && state.rtc && state.rtc.pc && !state.rtc.statsBusy) {
+        state.rtc.statsBusy = true;
+        var pcRef = state.rtc.pc;
+        pcRef.getStats().then(function (report) {
+          if (!state.rtc || state.rtc.pc !== pcRef) return;
+          state.rtc.statsBusy = false;
+          var best = null;
+          report.forEach(function (s) {
+            if (s.type === 'candidate-pair' && s.state === 'succeeded' && typeof s.currentRoundTripTime === 'number') {
+              if (!best || s.nominated) best = s;
+            }
+          });
+          if (best) state.rtcRtt = Math.round(best.currentRoundTripTime * 1000);
+        }).catch(function () { if (state.rtc) state.rtc.statsBusy = false; });
+      }
+      var rxRow = p2p
+        ? (state.agentStats ? state.agentStats.kbps + ' kbps (P2P)' : '—')
+        : Math.round(kbps) + ' kbps';
       var rows = [
-        ['画质', PRESET_LABELS[state.preset] || state.preset || '—'],
+        ['传输通道', p2p ? 'P2P 直连 (WebRTC/UDP)' : 'SSH 中继 (WebSocket/TCP)'],
+        ['输入通道', (state.rtc && state.rtc.dc && state.rtc.dc.readyState === 'open') ? 'DataChannel (P2P)' : 'WebSocket'],
+        ['编码器', state.encoder || '—'],
+        ['画质', (PRESET_LABELS[state.preset] || state.preset || '—')],
         ['分辨率', (state.videoW || '—') + ' × ' + (state.videoH || '—')],
         ['渲染帧率', fps.toFixed(1) + ' fps'],
-        ['接收码率', Math.round(kbps) + ' kbps'],
+        ['接收码率', rxRow],
         ['编码端', state.agentStats ? state.agentStats.fps + ' fps / ' + state.agentStats.kbps + ' kbps' : '—'],
-        ['解码队列', state.decoder ? String(state.decoder.decodeQueueSize) : '—'],
-        ['网络往返', state.rtt ? Math.round(state.rtt) + ' ms' : '—'],
+        ['丢帧/丢包', state.agentStats ? String(state.agentStats.dropped || 0) + ' / ' + String(state.agentStats.loss || 0) : '—'],
+        ['解码队列', p2p ? '原生 WebRTC' : (state.decoder ? String(state.decoder.decodeQueueSize) : '—')],
+        ['网络往返', p2p ? (state.rtcRtt ? state.rtcRtt + ' ms (P2P)' : '—') : (state.rtt ? Math.round(state.rtt) + ' ms (WS)' : '—')],
         ['远端显示', state.screen ? state.screen.display + ' · ' + state.screen.width + '×' + state.screen.height : '—'],
       ];
       refs.stats.textContent = '';
@@ -606,6 +877,7 @@
       state.destroyed = true;
       clearTimers();
       clearLocalInput();
+      stopRTC(true);
       if (state.ws) {
         try {
           if (state.ws.readyState === 1) state.ws.send(JSON.stringify({ type: 'control', action: 'release' }));
@@ -642,6 +914,7 @@
 
     var controller = { destroy: destroy, start: start };
     paintControl('readonly');
+    updateTransportUI();
     return controller;
   }
 

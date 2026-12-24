@@ -32,12 +32,16 @@ type rdRTPAssembler struct {
 	fuActive bool
 
 	// 丢包时丢弃非关键帧，直到下一个关键帧恢复
-	loss     bool
-	lastSeq  uint16
-	seqInit  bool
-	lastPTS  int64
-	onConfig func(codec, descB64 string)
-	onFrame  func(flags byte, pts int64, avcc, annexb []byte)
+	loss    bool
+	lastSeq uint16
+	seqInit bool
+	lastPTS int64
+	// 诊断计数
+	lossEvents int64
+	dropped    int64
+	incomplete int64
+	onConfig   func(codec, descB64 string)
+	onFrame    func(flags byte, pts int64, avcc, annexb []byte)
 }
 
 func (a *rdRTPAssembler) pushPacket(pkt []byte) {
@@ -68,6 +72,7 @@ func (a *rdRTPAssembler) pushPacket(pkt []byte) {
 
 	if a.seqInit && seq != a.lastSeq+1 {
 		a.loss = true
+		a.lossEvents++
 		a.fuActive = false
 		a.fuBuf = a.fuBuf[:0]
 	}
@@ -81,6 +86,7 @@ func (a *rdRTPAssembler) pushPacket(pkt []byte) {
 		if a.hasVCL {
 			// 上一帧没有收到 marker，视为丢帧
 			a.loss = true
+			a.incomplete++
 			a.resetFrame()
 		}
 		a.rtpTS = ts
@@ -181,6 +187,7 @@ func (a *rdRTPAssembler) finishFrame() {
 		return
 	}
 	if a.loss && !a.isKey {
+		a.dropped++
 		return
 	}
 	if a.configDirty {

@@ -407,7 +407,7 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 			switch msg.Type {
 			case "ping":
 				writer.json(map[string]any{"type": "pong", "t": msg.T})
-			case "input", "control", "quality":
+			case "input", "control", "quality", "rtc":
 				line := append(append([]byte{}, data...), '\n')
 				if _, werr := agent.stdin.Write(line); werr != nil {
 					done <- "远端桌面连接已断开"

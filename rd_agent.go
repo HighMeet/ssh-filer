@@ -11,14 +11,18 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -38,9 +42,9 @@ type rdPresetDef struct {
 }
 
 var rdPresets = map[string]rdPresetDef{
-	"smooth":   {Name: "smooth", MaxWidth: 1280, FPS: 20, BitrateKbps: 1500},
-	"balanced": {Name: "balanced", MaxWidth: 1920, FPS: 30, BitrateKbps: 3500},
-	"sharp":    {Name: "sharp", MaxWidth: 2560, FPS: 30, BitrateKbps: 8000},
+	"smooth":   {Name: "smooth", MaxWidth: 1280, FPS: 30, BitrateKbps: 1800},
+	"balanced": {Name: "balanced", MaxWidth: 1920, FPS: 60, BitrateKbps: 5000},
+	"sharp":    {Name: "sharp", MaxWidth: 2560, FPS: 60, BitrateKbps: 10000},
 }
 
 func rdPresetOf(name string) rdPresetDef {
@@ -48,6 +52,33 @@ func rdPresetOf(name string) rdPresetDef {
 		return p
 	}
 	return rdPresets["balanced"]
+}
+
+type rdEncoderKind string
+
+const (
+	rdEncVAAPI rdEncoderKind = "vaapi"
+	rdEncNVENC rdEncoderKind = "nvenc"
+	rdEncQSV   rdEncoderKind = "qsv"
+	rdEncAMF   rdEncoderKind = "amf"
+	rdEncX264  rdEncoderKind = "x264"
+)
+
+// rdEncoderCandidate 描述一种编码后端；探测顺序即优先级（硬件低延迟优先，x264 兜底）
+type rdEncoderCandidate struct {
+	Kind  rdEncoderKind
+	Label string
+	Extra string
+}
+
+var rdEncoderCandidates = []rdEncoderCandidate{
+	{Kind: rdEncVAAPI, Label: "VAAPI"},
+	{Kind: rdEncNVENC, Label: "NVENC ULL", Extra: "ull"},
+	{Kind: rdEncNVENC, Label: "NVENC LL", Extra: "ll"},
+	{Kind: rdEncQSV, Label: "QSV low-power", Extra: "lowpower"},
+	{Kind: rdEncQSV, Label: "QSV"},
+	{Kind: rdEncAMF, Label: "AMF"},
+	{Kind: rdEncX264, Label: "x264"},
 }
 
 const (
@@ -77,10 +108,13 @@ type rdAgent struct {
 	buttons      map[int]bool
 	shutdownCh   chan struct{}
 	shutOnce     sync.Once
-	useVAAPI     bool
+	enc          rdEncoderCandidate
 	dialogMu     sync.Mutex
 	dialogCancel context.CancelFunc
 	dialogSeq    uint64
+	rtcMu        sync.Mutex
+	rtc          *rdRTCPeer
+	rtcActive    atomic.Bool
 }
 
 // runRDAgent 是被控端入口：由 `filebridge -agent` 启动，通过 stdin/stdout 与服务端通信。
@@ -111,17 +145,27 @@ func runRDAgent(opts rdAgentOptions) error {
 		buttons:    map[int]bool{},
 		shutdownCh: make(chan struct{}),
 	}
-	a.useVAAPI = rdProbeVAAPI(a.display, a.xauth)
+	a.enc = rdDetectEncoder(a.display, a.xauth)
 	if x, err := startXdo(a.display, a.xauth); err == nil {
 		a.xdo = x
 	}
 	defer a.stop()
+	// SSH 通道关闭/服务重启时可能收到 SIGHUP/SIGTERM：先清理子进程（ffmpeg/xdotool/确认弹窗）再退出
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigCh
+		a.stop()
+		os.Exit(0)
+	}()
 	a.writeJSON(map[string]any{
 		"type":         "ready",
 		"display":      display,
 		"screenWidth":  sw,
 		"screenHeight": sh,
 		"control":      a.control,
+		"encoder":      a.enc.Label,
+		"rtcSupported": true,
 	})
 	a.startEncoder(rdPresetOf(opts.Preset))
 
@@ -133,7 +177,11 @@ func runRDAgent(opts rdAgentOptions) error {
 			if len(line) > 0 {
 				var cmd rdInputCmd
 				if jerr := json.Unmarshal(line, &cmd); jerr == nil {
-					a.handleCommand(cmd)
+					if cmd.Type == "rtc" {
+						a.handleRTCSignal(line)
+					} else {
+						a.handleCommand(cmd)
+					}
 				}
 			}
 		}
@@ -147,6 +195,7 @@ func (a *rdAgent) stop() {
 	a.shutOnce.Do(func() {
 		close(a.shutdownCh)
 		a.cancelDialog()
+		a.closeRTC()
 		a.encMu.Lock()
 		if a.encStop != nil {
 			a.encStop()
@@ -726,28 +775,111 @@ func (a *rdAgent) outputSize(preset rdPresetDef) (int, int) {
 	return w, h
 }
 
-// rdProbeVAAPI 检测本机是否存在可用的 VAAPI 硬件 H.264 编码器（优先硬件编码以降低 CPU 占用与延迟）
-func rdProbeVAAPI(display, xauth string) bool {
-	if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
-		return false
+// rdProbeEncoder 用 lavfi 测试输入探测指定硬件编码器是否可用（与实际编码参数保持一致）
+func rdProbeEncoder(c rdEncoderCandidate, display, xauth string) bool {
+	if c.Kind == rdEncX264 {
+		return true
+	}
+	if c.Kind == rdEncVAAPI {
+		if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+			return false
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg",
-		"-hide_banner", "-loglevel", "error",
-		"-vaapi_device", "/dev/dri/renderD128",
-		"-f", "lavfi", "-i", "color=c=black:s=320x240:r=30",
-		"-vf", "format=nv12,hwupload",
-		"-c:v", "h264_vaapi", "-profile:v", "main", "-rc_mode", "CBR",
-		"-b:v", "1000k", "-maxrate", "1000k", "-bufsize", "500k",
-		"-g", "60", "-bf", "0", "-async_depth", "1",
-		"-frames:v", "5", "-f", "null", "-",
-	)
+	args := []string{"-hide_banner", "-loglevel", "error"}
+	if c.Kind == rdEncVAAPI {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	args = append(args, "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30")
+	vf := ""
+	switch c.Kind {
+	case rdEncVAAPI:
+		vf = "format=nv12,hwupload"
+	case rdEncNVENC, rdEncQSV, rdEncAMF:
+		vf = "format=nv12"
+	}
+	args = append(args, rdEncoderOutputArgs(c, 640, 360, 1000, 30, vf)...)
+	args = append(args, "-frames:v", "5", "-f", "null", "-")
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Env = rdWithEnv(os.Environ(), display, xauth)
 	return cmd.Run() == nil
 }
 
-func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, useVAAPI bool) []string {
+func rdDetectEncoder(display, xauth string) rdEncoderCandidate {
+	for _, c := range rdEncoderCandidates {
+		if c.Kind == rdEncX264 {
+			return c
+		}
+		if rdProbeEncoder(c, display, xauth) {
+			return c
+		}
+	}
+	return rdEncoderCandidate{Kind: rdEncX264, Label: "x264"}
+}
+
+// rdEncoderOutputArgs 生成编码器参数（从 -vf 开始，不含输入与 RTP 输出地址）
+func rdEncoderOutputArgs(c rdEncoderCandidate, ow, oh, kbps, fps int, vf string) []string {
+	gop := fps * 2
+	if gop <= 0 {
+		gop = 60
+	}
+	args := make([]string, 0, 32)
+	if vf != "" {
+		args = append(args, "-vf", vf)
+	}
+	br := fmt.Sprintf("%dk", kbps)
+	mrate := br
+	bufsize := fmt.Sprintf("%dk", kbps/2)
+	switch c.Kind {
+	case rdEncVAAPI:
+		args = append(args,
+			"-c:v", "h264_vaapi", "-profile:v", "main", "-rc_mode", "CBR",
+			"-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
+			"-g", strconv.Itoa(gop), "-bf", "0", "-async_depth", "1",
+			"-bsf:v", "h264_metadata=aud=insert",
+		)
+	case rdEncNVENC:
+		tune := "ll"
+		if c.Extra == "ull" {
+			tune = "ull"
+		}
+		args = append(args,
+			"-c:v", "h264_nvenc", "-preset", "p1", "-tune", tune,
+			"-rc", "cbr", "-zerolatency", "1", "-delay", "0",
+			"-profile:v", "main", "-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
+			"-g", strconv.Itoa(gop), "-bf", "0",
+		)
+	case rdEncQSV:
+		args = append(args,
+			"-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1",
+			"-look_ahead", "0", "-bf", "0", "-profile:v", "main",
+			"-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
+			"-g", strconv.Itoa(gop),
+		)
+		if c.Extra == "lowpower" {
+			args = append(args, "-low_power", "1")
+		}
+	case rdEncAMF:
+		args = append(args,
+			"-c:v", "h264_amf", "-usage", "lowlatency", "-quality", "speed",
+			"-rc", "cbr", "-profile:v", "main",
+			"-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
+			"-g", strconv.Itoa(gop), "-bf", "0",
+		)
+	default:
+		args = append(args,
+			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+			"-profile:v", "baseline", "-pix_fmt", "yuv420p",
+			"-g", strconv.Itoa(gop), "-keyint_min", strconv.Itoa(gop), "-sc_threshold", "0", "-bf", "0",
+			"-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
+			"-x264-params", "repeat-headers=1:aud=1",
+		)
+	}
+	return args
+}
+
+func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, c rdEncoderCandidate, port int) []string {
 	fps := preset.FPS
 	if fps <= 0 {
 		fps = 30
@@ -756,11 +888,10 @@ func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, u
 	if kbps <= 0 {
 		kbps = 3500
 	}
-	gop := fps * 2
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 	}
-	if useVAAPI {
+	if c.Kind == rdEncVAAPI {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
 	args = append(args,
@@ -769,64 +900,84 @@ func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, u
 		"-video_size", fmt.Sprintf("%dx%d", sw, sh),
 		"-i", display+"+0,0",
 	)
-	if useVAAPI {
-		filter := "format=nv12,hwupload"
+	vf := ""
+	switch c.Kind {
+	case rdEncVAAPI:
 		if ow != sw || oh != sh {
-			filter = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12,hwupload", ow, oh)
+			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12,hwupload", ow, oh)
+		} else {
+			vf = "format=nv12,hwupload"
 		}
-		args = append(args,
-			"-vf", filter,
-			"-c:v", "h264_vaapi", "-profile:v", "main", "-rc_mode", "CBR",
-			"-b:v", fmt.Sprintf("%dk", kbps), "-maxrate", fmt.Sprintf("%dk", kbps), "-bufsize", fmt.Sprintf("%dk", kbps/2),
-			"-g", strconv.Itoa(gop), "-bf", "0", "-async_depth", "1",
-			"-bsf:v", "h264_metadata=aud=insert",
-			"-f", "h264", "pipe:1",
-		)
-		return args
+	case rdEncNVENC, rdEncQSV, rdEncAMF:
+		if ow != sw || oh != sh {
+			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12", ow, oh)
+		} else {
+			vf = "format=nv12"
+		}
+	default:
+		if ow != sw || oh != sh {
+			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", ow, oh)
+		}
 	}
-	if ow != sw || oh != sh {
-		args = append(args, "-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", ow, oh))
-	}
+	args = append(args, rdEncoderOutputArgs(c, ow, oh, kbps, fps, vf)...)
 	args = append(args,
-		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-		"-profile:v", "baseline", "-pix_fmt", "yuv420p",
-		"-g", strconv.Itoa(gop), "-keyint_min", strconv.Itoa(gop), "-sc_threshold", "0", "-bf", "0",
-		"-b:v", fmt.Sprintf("%dk", kbps), "-maxrate", fmt.Sprintf("%dk", kbps), "-bufsize", fmt.Sprintf("%dk", kbps/2),
-		"-x264-params", "repeat-headers=1:aud=1",
-		"-f", "h264", "pipe:1",
+		"-f", "rtp", "-payload_type", "96",
+		fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1200", port),
 	)
 	return args
 }
 
 func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 	ow, oh := a.outputSize(preset)
-	args := rdBuildEncodeArgs(a.display, a.screenW, a.screenH, ow, oh, preset, a.useVAAPI)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	cmd.Env = a.env()
-	stdout, err := cmd.StdoutPipe()
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
-		a.writeError("创建 ffmpeg 输出管道失败：" + err.Error())
+		a.writeError("创建本地 RTP 端口失败：" + err.Error())
 		return
 	}
+	_ = udpConn.SetReadBuffer(8 << 20)
+	port := udpConn.LocalAddr().(*net.UDPAddr).Port
+	args := rdBuildEncodeArgs(a.display, a.screenW, a.screenH, ow, oh, preset, a.enc, port)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd.Env = a.env()
 	var errBuf rdLimitedBuffer
 	errBuf.Limit = 4096
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
+		_ = udpConn.Close()
 		a.writeError("启动 ffmpeg 失败：" + err.Error())
 		return
 	}
+	var waitErr error
+	procDone := make(chan struct{})
+	go func() {
+		waitErr = cmd.Wait()
+		_ = udpConn.Close()
+		close(procDone)
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = udpConn.Close()
+		case <-procDone:
+		}
+	}()
 
 	var (
-		frames      int64
-		bytesSent   int64
-		lastFrames  int64
-		lastBytes   int64
-		lastStat    = time.Now()
-		configDirty = true
+		frames, encodedBytes  int64
+		lastFrames, lastBytes int64
+		lastStat              = time.Now()
 	)
-	parser := &rdH264Parser{
-		width:  ow,
-		height: oh,
+	fps := preset.FPS
+	if fps <= 0 {
+		fps = 30
+	}
+	duration := time.Duration(time.Second / time.Duration(fps))
+	encLabel := a.enc.Label
+	var asm *rdRTPAssembler
+	asm = &rdRTPAssembler{
+		width:       ow,
+		height:      oh,
+		configDirty: true,
 		onConfig: func(codec, descB64 string) {
 			a.writeJSON(map[string]any{
 				"type":        "config",
@@ -836,61 +987,65 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 				"height":      oh,
 				"fps":         preset.FPS,
 				"preset":      preset.Name,
+				"encoder":     encLabel,
 			})
-			configDirty = false
 		},
-		onFrame: func(flags byte, pts int64, avcc []byte) {
-			if configDirty {
-				// 等拿到 SPS/PPS 生成 avcC 后再发帧
-				return
-			}
-			payload := make([]byte, rdVideoHeaderLen+len(avcc))
-			payload[0] = flags
-			binary.BigEndian.PutUint64(payload[1:9], uint64(pts))
-			copy(payload[9:], avcc)
-			if err := a.writeFrame(rdMsgVideo, payload); err != nil {
-				return
+		onFrame: func(flags byte, pts int64, avcc, annexb []byte) {
+			if !a.sendRTCFrame(annexb, duration) {
+				payload := make([]byte, rdVideoHeaderLen+len(avcc))
+				payload[0] = flags
+				binary.BigEndian.PutUint64(payload[1:9], uint64(pts))
+				copy(payload[9:], avcc)
+				if err := a.writeFrame(rdMsgVideo, payload); err != nil {
+					return
+				}
 			}
 			frames++
-			bytesSent += int64(len(payload))
+			encodedBytes += int64(len(avcc))
 			now := time.Now()
 			if dt := now.Sub(lastStat).Seconds(); dt >= 1 {
-				fps := float64(frames-lastFrames) / dt
-				kbps := float64(bytesSent-lastBytes) * 8 / 1000 / dt
+				fpsNow := float64(frames-lastFrames) / dt
+				kbps := float64(encodedBytes-lastBytes) * 8 / 1000 / dt
+				transport := "relay"
+				if a.rtcActive.Load() {
+					transport = "p2p"
+				}
 				a.writeJSON(map[string]any{
-					"type":   "stats",
-					"fps":    math.Round(fps*10) / 10,
-					"kbps":   math.Round(kbps),
-					"frames": frames,
-					"width":  ow,
-					"height": oh,
-					"preset": preset.Name,
+					"type":       "stats",
+					"fps":        math.Round(fpsNow*10) / 10,
+					"kbps":       math.Round(kbps),
+					"frames":     frames,
+					"width":      ow,
+					"height":     oh,
+					"preset":     preset.Name,
+					"encoder":    encLabel,
+					"transport":  transport,
+					"dropped":    asm.dropped,
+					"loss":       asm.lossEvents,
+					"incomplete": asm.incomplete,
 				})
 				lastStat = now
 				lastFrames = frames
-				lastBytes = bytesSent
+				lastBytes = encodedBytes
 			}
 		},
 	}
 
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, 65536)
 	for {
-		n, rerr := stdout.Read(buf)
-		if n > 0 {
-			parser.push(buf[:n])
-		}
+		n, _, rerr := udpConn.ReadFromUDP(buf)
 		if rerr != nil {
 			break
 		}
+		asm.pushPacket(buf[:n])
 	}
-	parser.flush()
-	werr := cmd.Wait()
+	<-procDone
 	if ctx.Err() != nil {
 		return // 正常切换画质/退出
 	}
 	msg := strings.TrimSpace(errBuf.String())
-	if msg == "" && werr != nil {
-		msg = werr.Error()
+	if msg == "" && waitErr != nil {
+		msg = waitErr.Error()
 	}
 	if msg != "" {
 		a.writeError("远端桌面采集失败：" + msg)

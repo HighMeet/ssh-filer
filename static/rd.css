@@ -77,6 +77,18 @@
 .rd-state.rd-pending { background: #fef3c7; color: #92400e; border-color: #fde68a; }
 .rd-state.rd-granted { background: #dcfce7; color: #166534; border-color: #86efac; }
 .rd-state.rd-off { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+.rd-transport {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  white-space: nowrap;
+}
+.rd-transport.rd-p2p { background: #dcfce7; color: #166534; border-color: #86efac; }
 .rd-stage {
   position: relative;
   flex: 1;
@@ -88,12 +100,29 @@
   overflow: hidden;
   outline: none;
 }
-.rd-canvas {
-  display: block;
+.rd-viewport {
+  position: relative;
   width: 640px;
   height: 360px;
-  max-width: 100%;
-  max-height: 100%;
+  flex: none;
+  overflow: hidden;
+}
+.rd-video {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  background: #000;
+  display: block;
+}
+.rd-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   background: #000;
   outline: none;
   touch-action: none;
@@ -101,6 +130,7 @@
   -webkit-user-select: none;
   cursor: default;
 }
+.rd-viewport.rd-rtc .rd-canvas { opacity: 0; }
 .rd-msg {
   position: absolute;
   left: 50%;
