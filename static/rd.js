@@ -4,6 +4,8 @@
   // ---------- 远程桌面前端：WebSocket 信令 + WebCodecs H.264 解码 + 键鼠回传 ----------
   var PRESET_LABELS = { smooth: '流畅', balanced: '均衡', sharp: '清晰' };
   var WIN_SIZE_KEY = 'filebridge.rd.windowSize';
+  var WIN_POS_KEY = 'filebridge.rd.windowPos';
+  var MINI_POS_KEY = 'filebridge.rd.minibarPos';
   var RD_STATE_KEY = 'filebridge.rd.state';
   var WIN_MIN_W = 480;
   var WIN_MIN_H = 320;
@@ -62,7 +64,7 @@
     overlay.className = 'modal-overlay rd-overlay';
     overlay.innerHTML =
       '<div class="rd-shell" data-rd="shell">' +
-      '  <div class="rd-head">' +
+      '  <div class="rd-head" data-rd="head" title="拖动标题栏可移动窗口">' +
       '    <div class="rd-title">' +
       '      <strong>远程桌面</strong>' +
       '      <span class="rd-target" data-rd="target"></span>' +
@@ -107,7 +109,7 @@
       '  </div>' +
       '  <div class="rd-resize-handle" data-rd="resize" title="拖动调整窗口大小"></div>' +
       '</div>' +
-      '<div class="rd-minibar hidden" data-rd="minibar">' +
+      '<div class="rd-minibar hidden" data-rd="minibar" title="按住拖动可移动，点击恢复窗口">' +
       '  <span class="rd-minibar-dot" data-rd="miniDot"></span>' +
       '  <span class="rd-minibar-title" data-rd="miniTitle">远程桌面</span>' +
       '  <span class="rd-state rd-readonly rd-minibar-state" data-rd="miniState">只读画面</span>' +
@@ -155,6 +157,8 @@
       winOffY: 0,
       pendingQuality: '',
       pendingClipAuto: false,
+      miniPos: null,
+      miniDragMovedUntil: 0,
       // 统计
       rxBytes: 0,
       drawnFrames: 0,
@@ -194,6 +198,7 @@
         state.minimized = true;
         overlay.classList.add('rd-minimized');
         refs.minibar.classList.remove('hidden');
+        restoreMiniBarPos();
       }
     }
 
@@ -270,6 +275,64 @@
       fitCanvas();
     }
 
+    // ---------- 窗口自由拖动与最小化条拖动 ----------
+    function clampWindowOffset(offX, offY) {
+      var rect = refs.shell.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { x: offX, y: offY };
+      var curX = state.winOffX || 0;
+      var curY = state.winOffY || 0;
+      var baseLeft = rect.left - curX;
+      var baseTop = rect.top - curY;
+      var pad = 8;
+      var minX = pad - baseLeft;
+      var maxX = window.innerWidth - pad - baseLeft - rect.width;
+      if (maxX < minX) maxX = minX;
+      var minY = pad - baseTop;
+      var maxY = window.innerHeight - pad - baseTop - rect.height;
+      if (maxY < minY) maxY = minY;
+      return { x: clamp(offX, minX, maxX), y: clamp(offY, minY, maxY) };
+    }
+
+    function applyWindowOffset(offX, offY, save) {
+      var c = clampWindowOffset(offX, offY);
+      state.winOffX = c.x;
+      state.winOffY = c.y;
+      refs.shell.style.transform = 'translate(' + c.x + 'px,' + c.y + 'px)';
+      if (save) {
+        try { localStorage.setItem(WIN_POS_KEY, JSON.stringify({ x: c.x, y: c.y })); } catch (e) { /* 忽略 */ }
+      }
+    }
+
+    function clampMiniBarPos(left, top) {
+      var rect = refs.minibar.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { left: left, top: top };
+      var pad = 6;
+      var maxL = Math.max(pad, window.innerWidth - rect.width - pad);
+      var maxT = Math.max(pad, window.innerHeight - rect.height - pad);
+      return { left: clamp(left, pad, maxL), top: clamp(top, pad, maxT) };
+    }
+
+    function applyMiniBarPos(left, top, save) {
+      var p = clampMiniBarPos(left, top);
+      state.miniPos = p;
+      refs.minibar.style.left = p.left + 'px';
+      refs.minibar.style.top = p.top + 'px';
+      refs.minibar.style.right = 'auto';
+      refs.minibar.style.bottom = 'auto';
+      if (save) {
+        try { localStorage.setItem(MINI_POS_KEY, JSON.stringify(p)); } catch (e) { /* 忽略 */ }
+      }
+    }
+
+    function restoreMiniBarPos() {
+      try {
+        var saved = JSON.parse(localStorage.getItem(MINI_POS_KEY) || 'null');
+        if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+          applyMiniBarPos(saved.left, saved.top, false);
+        }
+      } catch (e) { /* 忽略 */ }
+    }
+
     function updateMiniBar() {
       if (!refs.minibar) return;
       var side = ctx.side === 'A' ? '左侧' : '右侧';
@@ -299,6 +362,7 @@
       state.minimized = true;
       overlay.classList.add('rd-minimized');
       refs.minibar.classList.remove('hidden');
+      restoreMiniBarPos();
       updateMiniBar();
       persistState();
     }
@@ -308,6 +372,7 @@
       state.minimized = false;
       overlay.classList.remove('rd-minimized');
       refs.minibar.classList.add('hidden');
+      applyWindowOffset(state.winOffX || 0, state.winOffY || 0, false);
       persistState();
       fitCanvas();
       if (state.rtc && state.rtc.active) syncRTCVideoSize();
@@ -328,6 +393,10 @@
           refs.shell.style.height = s.h + 'px';
           state.winSize = s;
         }
+      }
+      if (!state.minimized && state.winSize) applyWindowOffset(state.winOffX || 0, state.winOffY || 0, false);
+      if (refs.minibar && !refs.minibar.classList.contains('hidden') && state.miniPos) {
+        applyMiniBarPos(state.miniPos.left, state.miniPos.top, false);
       }
       fitCanvas();
     }
@@ -1093,7 +1162,71 @@
     refs.miniClose.addEventListener('click', function (e) { e.stopPropagation(); destroy(); });
     refs.minibar.addEventListener('click', function (e) {
       if (e.target === refs.miniRestore || e.target === refs.miniClose) return;
+      if (Date.now() < (state.miniDragMovedUntil || 0)) return;
       restoreWindow();
+    });
+
+    // 拖动最小化状态条到任意位置（位置会记忆到 localStorage）
+    refs.minibar.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      if (e.target instanceof Element && e.target.closest('button')) return;
+      var rect = refs.minibar.getBoundingClientRect();
+      var startX = e.clientX;
+      var startY = e.clientY;
+      var startLeft = rect.left;
+      var startTop = rect.top;
+      var moved = false;
+      try { refs.minibar.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      function onMove(ev) {
+        var dx = ev.clientX - startX;
+        var dy = ev.clientY - startY;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+        moved = true;
+        refs.minibar.classList.add('rd-dragging');
+        applyMiniBarPos(startLeft + dx, startTop + dy, false);
+      }
+      function onUp(ev) {
+        refs.minibar.removeEventListener('pointermove', onMove);
+        refs.minibar.removeEventListener('pointerup', onUp);
+        refs.minibar.removeEventListener('pointercancel', onUp);
+        try { refs.minibar.releasePointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
+        refs.minibar.classList.remove('rd-dragging');
+        if (moved && state.miniPos) {
+          state.miniDragMovedUntil = Date.now() + 350;
+          applyMiniBarPos(state.miniPos.left, state.miniPos.top, true);
+        }
+      }
+      refs.minibar.addEventListener('pointermove', onMove);
+      refs.minibar.addEventListener('pointerup', onUp);
+      refs.minibar.addEventListener('pointercancel', onUp);
+    });
+
+    // 拖动标题栏移动远程桌面窗口，可放到视口任意位置（位置会记忆到 localStorage）
+    refs.head.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      if (state.minimized || document.fullscreenElement === refs.shell) return;
+      if (e.target instanceof Element && e.target.closest('button, select, input, textarea, label, a')) return;
+      e.preventDefault();
+      var startX = e.clientX;
+      var startY = e.clientY;
+      var startOffX = state.winOffX || 0;
+      var startOffY = state.winOffY || 0;
+      try { refs.head.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      refs.shell.classList.add('rd-dragging');
+      function onMove(ev) {
+        applyWindowOffset(startOffX + (ev.clientX - startX), startOffY + (ev.clientY - startY), false);
+      }
+      function onUp(ev) {
+        refs.head.removeEventListener('pointermove', onMove);
+        refs.head.removeEventListener('pointerup', onUp);
+        refs.head.removeEventListener('pointercancel', onUp);
+        try { refs.head.releasePointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
+        refs.shell.classList.remove('rd-dragging');
+        applyWindowOffset(state.winOffX || 0, state.winOffY || 0, true);
+      }
+      refs.head.addEventListener('pointermove', onMove);
+      refs.head.addEventListener('pointerup', onUp);
+      refs.head.addEventListener('pointercancel', onUp);
     });
 
     // 拖动左上角手柄调整窗口大小（保持右下角固定，尺寸会记忆到 localStorage）
@@ -1116,9 +1249,7 @@
         refs.shell.style.height = s.h + 'px';
         state.winSize = s;
         // 窗口在弹窗中居中：通过偏移补偿让右下角固定，左上角手柄跟随鼠标
-        state.winOffX = startOffX - (s.w - startW) / 2;
-        state.winOffY = startOffY - (s.h - startH) / 2;
-        refs.shell.style.transform = 'translate(' + state.winOffX + 'px,' + state.winOffY + 'px)';
+        applyWindowOffset(startOffX - (s.w - startW) / 2, startOffY - (s.h - startH) / 2, false);
         fitCanvas();
       }
       function onUp(ev) {
@@ -1130,6 +1261,7 @@
         if (state.winSize) {
           try { localStorage.setItem(WIN_SIZE_KEY, JSON.stringify(state.winSize)); } catch (err) { /* 忽略 */ }
         }
+        applyWindowOffset(state.winOffX || 0, state.winOffY || 0, true);
         setTimeout(fitCanvas, 0);
       }
       refs.resize.addEventListener('pointermove', onMove);
@@ -1239,10 +1371,16 @@
       state.ro = new ResizeObserver(function () { fitCanvas(); });
       state.ro.observe(refs.stage);
     }
-    // 恢复上次窗口大小
+    // 恢复上次窗口大小与位置
     try {
       var savedWin = JSON.parse(localStorage.getItem(WIN_SIZE_KEY) || 'null');
       if (savedWin && savedWin.w && savedWin.h) applyWindowSize(savedWin.w, savedWin.h, false);
+    } catch (e) { /* 忽略 */ }
+    try {
+      var savedPos = JSON.parse(localStorage.getItem(WIN_POS_KEY) || 'null');
+      if (savedPos && typeof savedPos.x === 'number' && typeof savedPos.y === 'number') {
+        applyWindowOffset(savedPos.x, savedPos.y, false);
+      }
     } catch (e) { /* 忽略 */ }
 
     function clearTimers() {

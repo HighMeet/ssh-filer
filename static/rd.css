@@ -20,7 +20,8 @@
   border-radius: 0;
   transform: none !important;
 }
-.rd-shell.rd-resizing { user-select: none; -webkit-user-select: none; }
+.rd-shell.rd-resizing, .rd-shell.rd-dragging { user-select: none; -webkit-user-select: none; }
+.rd-shell.rd-dragging { cursor: move; }
 .rd-resize-handle {
   position: absolute;
   left: 0;
@@ -45,7 +46,7 @@
 .rd-minibar {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: 64px;
   z-index: 70;
   display: flex;
   align-items: center;
@@ -58,8 +59,13 @@
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
   pointer-events: auto;
-  cursor: pointer;
+  cursor: move;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
+.rd-minibar.rd-dragging { cursor: grabbing; }
+.rd-minibar .btn { cursor: pointer; }
 .rd-minibar-dot {
   width: 9px;
   height: 9px;
@@ -87,7 +93,11 @@
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
   flex-shrink: 0;
+  cursor: move;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.rd-head button, .rd-head select, .rd-head label { cursor: pointer; }
 .rd-title {
   display: flex;
   align-items: center;
