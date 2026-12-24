@@ -114,6 +114,7 @@
       '      <button class="btn small" data-rd="clipBtn" title="与本机同步远端文本剪贴板（需控制权限）">剪贴板</button>' +
       '      <button class="btn small" data-rd="statsBtn" title="显示或隐藏性能指标">性能</button>' +
       '      <button class="btn small" data-rd="minimize" title="最小化到右下角（保持连接与画面）">最小化</button>' +
+      '      <button class="btn small" data-rd="tidy" title="将所有远程桌面统一最小化并排列到右下角">整理</button>' +
       '      <button class="btn small" data-rd="fullscreen" title="全屏显示远程桌面">全屏</button>' +
       '      <button class="btn small primary" data-rd="control" title="申请鼠标键盘控制权限">申请控制</button>' +
       '      <button class="btn small danger" data-rd="close" title="断开远程桌面">断开</button>' +
@@ -146,6 +147,7 @@
       '  <span class="rd-minibar-title" data-rd="miniTitle">远程桌面</span>' +
       '  <span class="rd-state rd-readonly rd-minibar-state" data-rd="miniState">只读画面</span>' +
       '  <span class="rd-transport" data-rd="miniTransport">SSH 中继</span>' +
+      '  <button class="btn small" data-rd="miniTidy" title="将所有远程桌面状态条整齐排列到右下角">整理</button>' +
       '  <button class="btn small primary" data-rd="miniRestore">恢复</button>' +
       '  <button class="btn small danger" data-rd="miniClose">断开</button>' +
       '</div>';
@@ -1224,10 +1226,12 @@
     });
 
     refs.minimize.addEventListener('click', function () { minimizeWindow(); });
+    refs.tidy.addEventListener('click', function () { tidyAllRemoteDesktops(); });
+    refs.miniTidy.addEventListener('click', function (e) { e.stopPropagation(); tidyAllRemoteDesktops(); });
     refs.miniRestore.addEventListener('click', function (e) { e.stopPropagation(); restoreWindow(); });
     refs.miniClose.addEventListener('click', function (e) { e.stopPropagation(); destroy(); });
     refs.minibar.addEventListener('click', function (e) {
-      if (e.target === refs.miniRestore || e.target === refs.miniClose) return;
+      if (e.target === refs.miniTidy || e.target === refs.miniRestore || e.target === refs.miniClose) return;
       if (Date.now() < (state.miniDragMovedUntil || 0)) return;
       restoreWindow();
     });
@@ -1525,7 +1529,20 @@
       }
     }
 
-    var controller = { id: instId, overlay: overlay, destroy: destroy, start: start };
+    function placeMiniBar(left, top) {
+      if (!state.minimized) minimizeWindow();
+      applyMiniBarPos(left, top, true);
+      persistState();
+    }
+
+    var controller = {
+      id: instId,
+      overlay: overlay,
+      destroy: destroy,
+      start: start,
+      minimize: minimizeWindow,
+      placeMiniBar: placeMiniBar,
+    };
     paintControl('readonly');
     updateTransportUI();
     updateMiniBar();
@@ -1534,6 +1551,27 @@
     bringToFront(controller);
     overlay.addEventListener('pointerdown', function () { bringToFront(controller); }, true);
     return controller;
+  }
+
+  // 一键整理：将所有远程桌面统一最小化为状态条，并从右下角向上紧凑排列
+  function tidyAllRemoteDesktops() {
+    if (!instances.length) return;
+    instances.forEach(function (c) { if (c.minimize) c.minimize(); });
+    var rightGap = 16;
+    var bottomGap = 64;
+    var gap = 8;
+    var bottomY = window.innerHeight - bottomGap;
+    for (var i = instances.length - 1; i >= 0; i--) {
+      var ctrl = instances[i];
+      var bar = ctrl.overlay ? ctrl.overlay.querySelector('[data-rd="minibar"]') : null;
+      var rect = bar ? bar.getBoundingClientRect() : null;
+      var w = rect && rect.width ? rect.width : 0;
+      var h = rect && rect.height ? rect.height : 38;
+      var left = window.innerWidth - rightGap - w;
+      var top = bottomY - h;
+      if (ctrl.placeMiniBar) ctrl.placeMiniBar(left, top);
+      bottomY = top - gap;
+    }
   }
 
   // 页面刷新后自动恢复所有远程桌面窗口：等待 app.js 恢复 SSH 会话，再用当前有效的 sid 重开
