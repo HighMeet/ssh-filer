@@ -112,7 +112,7 @@ func (a *rdAgent) startRTC(offer rtcSessionDesc) {
 		}
 	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != "input" {
+		if dc.Label() != "input" && dc.Label() != "input-reliable" {
 			return
 		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {

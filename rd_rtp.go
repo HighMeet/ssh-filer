@@ -22,6 +22,7 @@ type rdRTPAssembler struct {
 	// 当前帧
 	curAvcc   []byte
 	curAnnexB []byte
+	keySample []byte // 回调同步消费，下一帧可复用
 	isKey     bool
 	hasVCL    bool
 
@@ -205,14 +206,15 @@ func (a *rdRTPAssembler) finishFrame() {
 		}
 	}
 	// WebRTC 需要携带 SPS/PPS 的关键帧，这里统一拼成 Annex-B 样本
-	sample := make([]byte, 0, len(a.curAnnexB)+len(a.sps)+len(a.pps)+8)
+	sample := a.curAnnexB
 	if a.isKey {
-		sample = append(sample, 0, 0, 0, 1)
+		sample = append(a.keySample[:0], 0, 0, 0, 1)
 		sample = append(sample, a.sps...)
 		sample = append(sample, 0, 0, 0, 1)
 		sample = append(sample, a.pps...)
+		sample = append(sample, a.curAnnexB...)
+		a.keySample = sample
 	}
-	sample = append(sample, a.curAnnexB...)
 	pts := time.Now().UnixMicro()
 	if pts <= a.lastPTS {
 		pts = a.lastPTS + 1

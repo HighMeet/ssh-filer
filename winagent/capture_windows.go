@@ -79,6 +79,7 @@ type winCapture struct {
 	oldBitmap uintptr
 	dib       []byte
 	img       *image.RGBA
+	changed   bool
 	bi        winBitmapInfo
 }
 
@@ -147,15 +148,28 @@ func (c *winCapture) grab() (*image.RGBA, error) {
 	if lines == 0 {
 		return nil, errors.New("读取屏幕位图失败")
 	}
-	src := c.dib
-	dst := c.img.Pix
-	for i := 0; i < len(src); i += 4 {
+	c.changed = updateRGBA(c.img.Pix, c.dib)
+	return c.img, nil
+}
+
+// 复用上一帧 RGBA，忽略 DIB 的保留字节。首个差异之后只转换，不再比较。
+func updateRGBA(dst, src []byte) bool {
+	i := 0
+	for ; i < len(src); i += 4 {
+		if dst[i] != src[i+2] || dst[i+1] != src[i+1] || dst[i+2] != src[i] || dst[i+3] != 255 {
+			break
+		}
+	}
+	if i == len(src) {
+		return false
+	}
+	for ; i < len(src); i += 4 {
 		dst[i] = src[i+2]
 		dst[i+1] = src[i+1]
 		dst[i+2] = src[i]
 		dst[i+3] = 255
 	}
-	return c.img, nil
+	return true
 }
 
 func (c *winCapture) close() {

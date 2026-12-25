@@ -36,7 +36,8 @@ def emit(obj):
 clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
 st = {
     'seen': None,
-    'self_written': None,
+    'clip_auto': False,
+    'clip_source': None,
     'state': 'readonly',
     'title': 'SSH 文件侠客 · 远程桌面（只读）',
     'desc': '当前为只读查看；点击图标可撤销远程控制',
@@ -57,9 +58,9 @@ def do_clip_get():
 
 def do_clip_set(text):
     try:
-        st['self_written'] = text
-        st['seen'] = text
         clipboard.set_text(text, -1)
+        if st['clip_source'] is not None:
+            st['seen'] = text
         clipboard.store()
         emit({'event': 'clip_ack', 'ok': True, 'message': ''})
     except Exception as e:
@@ -67,20 +68,36 @@ def do_clip_set(text):
     return False
 
 def poll_clip():
+    source, seen = st['clip_source'], st['seen']
     try:
         txt = clipboard.wait_for_text() or ''
     except Exception:
-        txt = ''
-    if st['seen'] is None:
-        st['seen'] = txt
-    elif txt != st['seen']:
-        st['seen'] = txt
-        if st['self_written'] is not None and txt == st['self_written']:
-            pass
-        else:
-            st['self_written'] = None
-            emit({'event': 'clip_change', 'text': txt})
+        return True
+    # wait_for_text 会运行嵌套主循环，期间可能已撤权、重启轮询或手动写入。
+    if source != st['clip_source']:
+        return False
+    if seen != st['seen']:
+        return True
+    st['seen'] = txt
+    if seen is not None and txt != seen:
+        emit({'event': 'clip_change', 'text': txt})
     return True
+
+def update_clip_poll():
+    enabled = st['clip_auto'] and st['state'] == 'granted'
+    if enabled == (st['clip_source'] is not None):
+        return
+    st['seen'] = None
+    if enabled:
+        st['clip_source'] = GLib.timeout_add(600, poll_clip)
+    else:
+        GLib.source_remove(st['clip_source'])
+        st['clip_source'] = None
+
+def set_clip_auto(enabled):
+    st['clip_auto'] = enabled
+    update_clip_poll()
+    return False
 
 def pub_title():
     if st['state'] == 'granted':
@@ -103,6 +120,7 @@ def pub_icon():
 
 def update_tray_state(new_state):
     st['state'] = new_state
+    update_clip_poll()
     st['title'] = pub_title()
     st['desc'] = pub_desc()
     st['icon'] = pub_icon()
@@ -355,6 +373,8 @@ def stdin_loop():
         elif t == 'clip_set':
             text = msg.get('text') or ''
             GLib.idle_add(do_clip_set, text)
+        elif t == 'clip_auto':
+            GLib.idle_add(set_clip_auto, msg.get('enabled') is True)
         elif t == 'tray_state':
             GLib.idle_add(update_tray_state, msg.get('state') or 'readonly')
         elif t == 'quit':
@@ -370,7 +390,6 @@ def main():
         if os.path.exists(bus):
             os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + bus
     Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, on_bus_acquired, on_name_acquired, on_name_lost)
-    GLib.timeout_add(600, poll_clip)
     threading.Thread(target=stdin_loop, daemon=True).start()
     emit({'event': 'ready'})
     loop.run()
@@ -418,6 +437,7 @@ func startRDHelper(a *rdAgent) (*rdHelper, error) {
 		return nil, err
 	}
 	cmd := exec.Command("python3", scriptPath)
+	rdSetPdeathsig(cmd)
 	env := rdWithEnv(os.Environ(), a.display, a.xauth)
 	hasDbus := false
 	for _, kv := range env {
@@ -566,6 +586,7 @@ func (a *rdAgent) setClipboardAuto(on bool) {
 	a.helperMu.Lock()
 	a.clipAuto = on
 	a.helperMu.Unlock()
+	a.helperSend(map[string]any{"type": "clip_auto", "enabled": on})
 }
 
 func (a *rdAgent) updateTrayState() {

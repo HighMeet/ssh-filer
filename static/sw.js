@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v53-skins1';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-choose2', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-repo6', '/rd.css?v=20261224-rdssh1', '/rd.js?v=20261224-rdssh1', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas7', '/zen.css?v=20261224-zen1', '/repo.css?v=20261224-repo2', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14', '/hero.css?v=20261224-skins1', '/hero.js?v=20261224-skins1'];
+const CACHE_NAME = 'filebridge-shell-v58-rdperf5';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-choose2', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-repo6', '/rd.css?v=20261224-rdssh2', '/rd.js?v=20261225-rdperf5', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas7', '/zen.css?v=20261224-zen1', '/repo.css?v=20261224-repo2', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14', '/hero.css?v=20261224-skins1', '/hero.js?v=20261224-skins1'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -32,6 +32,22 @@ self.addEventListener('fetch', function (event) {
         caches.open(CACHE_NAME).then(function (cache) { cache.put('/', copy); });
         return resp;
       }).catch(function () { return caches.match('/'); })
+    );
+    return;
+  }
+  // 带版本号的静态资源：缓存优先（版本串变化即换缓存键，不会命中旧文件）
+  if (url.searchParams.has('v')) {
+    event.respondWith(
+      caches.match(req).then(function (cached) {
+        if (cached) return cached;
+        return fetch(req).then(function (resp) {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then(function (cache) { cache.put(req, copy); });
+          }
+          return resp;
+        });
+      })
     );
     return;
   }

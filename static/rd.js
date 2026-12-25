@@ -2,7 +2,7 @@
   'use strict';
 
   // ---------- 远程桌面前端：WebSocket 信令 + WebCodecs H.264 解码 + 键鼠回传 ----------
-  var PRESET_LABELS = { smooth: '流畅', balanced: '均衡', sharp: '清晰' };
+  var PRESET_LABELS = { smooth: '流畅', balanced: '均衡', sharp: '清晰', fps90: '90fps', fps120: '120fps' };
   var WIN_SIZE_KEY = 'filebridge.rd.windowSize';
   var WIN_POS_KEY = 'filebridge.rd.windowPos';
   var MINI_POS_KEY = 'filebridge.rd.minibarPos';
@@ -106,13 +106,16 @@
       '    <div class="rd-tools">' +
       '      <label class="rd-field">画质' +
       '        <select data-rd="quality">' +
-      '          <option value="smooth">流畅 30fps</option>' +
-      '          <option value="balanced" selected>均衡 60fps</option>' +
-      '          <option value="sharp">清晰 60fps</option>' +
+      '          <option value="smooth">流畅</option>' +
+      '          <option value="balanced" selected>均衡</option>' +
+      '          <option value="sharp">清晰</option>' +
+      '          <option value="fps90">高刷 90fps（Linux）</option>' +
+      '          <option value="fps120">高刷 120fps（Linux）</option>' +
       '        </select>' +
       '      </label>' +
       '      <button class="btn small" data-rd="clipBtn" title="与本机同步远端文本剪贴板（需控制权限）">剪贴板</button>' +
       '      <button class="btn small" data-rd="statsBtn" title="显示或隐藏性能指标">性能</button>' +
+      '      <button class="btn small" data-rd="reconnect" title="重新建立远程桌面连接">重连</button>' +
       '      <button class="btn small" data-rd="minimize" title="最小化到右下角（保持连接与画面）">最小化</button>' +
       '      <button class="btn small" data-rd="tidy" title="将所有远程桌面统一最小化并排列到右下角">整理</button>' +
       '      <button class="btn small" data-rd="fullscreen" title="全屏显示远程桌面">全屏</button>' +
@@ -148,6 +151,7 @@
       '  <span class="rd-state rd-readonly rd-minibar-state" data-rd="miniState">只读画面</span>' +
       '  <span class="rd-transport" data-rd="miniTransport">SSH 中继</span>' +
       '  <button class="btn small" data-rd="miniTidy" title="将所有远程桌面状态条整齐排列到右下角">整理</button>' +
+      '  <button class="btn small" data-rd="miniReconnect" title="重新建立远程桌面连接">重连</button>' +
       '  <button class="btn small primary" data-rd="miniRestore">恢复</button>' +
       '  <button class="btn small danger" data-rd="miniClose">断开</button>' +
       '</div>';
@@ -161,12 +165,15 @@
     var state = {
       id: instId,
       destroyed: false,
+      reconnecting: false,
       ws: null,
       decoder: null,
       lastConfig: null,
       jpegMode: false,
       jpegBusy: false,
       jpegPending: null,
+      pointerMovePending: null,
+      pointerMoveTimer: null,
       videoW: 0,
       videoH: 0,
       expectedW: 0,
@@ -182,12 +189,14 @@
       transport: 'relay',
       rtc: null,
       rtcDisabled: false,
+      inputReliable: false,
       rtcGotFrame: false,
       rtcRtt: 0,
       icePath: '',
       clipAuto: false,
       clipboardSupported: false,
       p2pLastTotal: 0,
+      p2pLastDrop: 0,
       p2pLastAt: 0,
       minimized: false,
       winSize: null,
@@ -205,13 +214,25 @@
       statAt: performance.now(),
       statDrawn: 0,
       statBytes: 0,
+      // 延迟统计：帧到达浏览器到绘制完成的本地耗时样本（最近 60 帧，毫秒）
+      frameLat: [],
+      staleDrops: 0,
+      queueDrops: 0,
+      recvAt: new Map(),
+      maxPts: 0,
+      rtcJitter: 0,
+      rtcKbps: 0,
+      rtcLastBytes: -1,
+      rtcLastBytesAt: 0,
       // 交互
       mouseDown: new Set(),
       wheelAccX: 0,
       wheelAccY: 0,
       // 定时器
       pingTimer: null,
+      restoreTimer: null,
       statsTimer: null,
+      statsValues: null,
       toastTimer: null,
       ro: null,
       lastResync: 0,
@@ -431,7 +452,9 @@
       clearLocalInput();
       refs.clipPanel.classList.add('hidden');
       state.minimized = true;
+      clearTimeout(state.restoreTimer);
       overlay.classList.add('rd-minimized');
+      resync(true);
       refs.minibar.classList.remove('hidden');
       restoreMiniBarPos();
       updateMiniBar();
@@ -441,6 +464,15 @@
     function restoreWindow() {
       if (!state.minimized || state.destroyed) return;
       state.minimized = false;
+      if (state.jpegMode) drainJpeg();
+      if (!state.fatal && !state.reconnecting && state.ws && state.ws.readyState === 1) {
+        // 同档 quality 也会重建编码器，P2P 和中继都需要新的首帧。
+        resync(true);
+        var ws = state.ws;
+        state.restoreTimer = setTimeout(function () {
+          if (state.ws === ws && !state.destroyed && !state.minimized && !state.fatal) resync(true);
+        }, 4000);
+      }
       overlay.classList.remove('rd-minimized');
       refs.minibar.classList.add('hidden');
       applyWindowOffset(state.winOffX || 0, state.winOffY || 0, false);
@@ -473,6 +505,11 @@
     }
 
     function paintControl(name) {
+      if (name !== 'granted' && isGranted()) clearLocalInput();
+      if (name === 'disconnected') {
+        clearTimeout(state.restoreTimer);
+        state.jpegPending = null;
+      }
       state.control = name;
       refs.state.className = 'rd-state';
       refs.control.disabled = false;
@@ -516,13 +553,17 @@
         try { state.decoder.close(); } catch (e) { /* 已关闭 */ }
         state.decoder = null;
       }
+      if (state.recvAt) state.recvAt.clear();
+      state.maxPts = 0;
     }
 
     function resync(force) {
       var now = Date.now();
       if (!force && now - state.lastResync < 3000) return;
       state.lastResync = now;
-      send({ type: 'quality', preset: refs.quality.value || state.preset });
+      var msg = { type: 'quality', preset: state.pendingQuality || refs.quality.value || state.preset };
+      if (state.minimized) msg.action = 'background';
+      send(msg);
     }
 
     function applyAgentPreset(preset) {
@@ -611,8 +652,31 @@
       }
     }
 
+    function noteFrameLatency(t0) {
+      if (!t0) return;
+      var ms = performance.now() - t0;
+      if (ms < 0) return;
+      state.frameLat.push(ms);
+      if (state.frameLat.length > 60) state.frameLat.shift();
+    }
+
+    function latencySummary() {
+      var arr = state.frameLat.slice().sort(function (a, b) { return a - b; });
+      if (!arr.length) return '';
+      var p50 = arr[Math.floor((arr.length - 1) * 0.5)];
+      var p95 = arr[Math.floor((arr.length - 1) * 0.95)];
+      return 'P50 ' + p50.toFixed(1) + ' / P95 ' + p95.toFixed(1) + ' ms';
+    }
+
     function drawFrame(frame) {
-      if (!cx) return;
+      if (!cx || state.minimized) return;
+      var t0 = state.recvAt.get(frame.timestamp);
+      if (t0 !== undefined) state.recvAt.delete(frame.timestamp);
+      // 已积压超过 250ms 的旧帧不再绘制，避免画面滞后；解码器参考链不受影响。
+      if (state.maxPts && frame.timestamp > 0 && state.maxPts - frame.timestamp > 250000) {
+        state.staleDrops++;
+        return;
+      }
       var w = state.videoW || frame.displayWidth || frame.codedWidth || 0;
       var h = state.videoH || frame.displayHeight || frame.codedHeight || 0;
       if (!w || !h) return;
@@ -634,6 +698,7 @@
       if (sw > w) sw = w;
       if (sh > h) sh = h;
       cx.drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
+      noteFrameLatency(t0);
       state.drawnFrames++;
       if (!state.hasFrame) {
         state.hasFrame = true;
@@ -642,10 +707,10 @@
     }
 
     // JPEG 模式（Windows 被控端）：异步解码并直接绘制到画布，处理中只保留最新一帧
-    function drawJpegBytes(bytes) {
+    function drawJpegBytes(bytes, t0) {
       if (!cx || state.destroyed) return;
-      if (state.jpegBusy) {
-        state.jpegPending = bytes;
+      if (state.minimized || state.jpegBusy) {
+        state.jpegPending = { bytes: bytes, t0: t0 };
         return;
       }
       state.jpegBusy = true;
@@ -656,8 +721,16 @@
         state.jpegBusy = false;
         return;
       }
+      var config = state.lastConfig;
       createImageBitmap(blob).then(function (bmp) {
-        if (state.destroyed || !state.jpegMode) {
+        if (state.destroyed || !state.jpegMode || config !== state.lastConfig || state.minimized) {
+          if (state.minimized && state.jpegMode && config === state.lastConfig && !state.jpegPending) state.jpegPending = { bytes: bytes, t0: t0 };
+          if (bmp && bmp.close) bmp.close();
+          return;
+        }
+        // 解码期间已收到更新帧：跳过当前旧帧，交给待处理的最新帧。
+        if (state.jpegPending) {
+          state.staleDrops++;
           if (bmp && bmp.close) bmp.close();
           return;
         }
@@ -670,6 +743,7 @@
             fitCanvas();
           }
           cx.drawImage(bmp, 0, 0, w, h);
+          noteFrameLatency(t0);
           state.drawnFrames++;
           if (!state.hasFrame) {
             state.hasFrame = true;
@@ -678,28 +752,40 @@
         }
         if (bmp && bmp.close) bmp.close();
       }).catch(function () {
-        if (state.jpegMode && !state.destroyed) resync(true);
+        if (state.jpegMode && !state.destroyed && config === state.lastConfig) resync(true);
       }).then(function () {
+        if (config !== state.lastConfig) return;
         state.jpegBusy = false;
-        if (state.jpegPending && !state.destroyed) {
-          var next = state.jpegPending;
-          state.jpegPending = null;
-          drawJpegBytes(next);
-        }
+        drainJpeg();
       });
+    }
+
+    function drainJpeg() {
+      if (state.minimized || state.jpegBusy || !state.jpegPending || state.destroyed) return;
+      var next = state.jpegPending;
+      state.jpegPending = null;
+      drawJpegBytes(next.bytes, next.t0);
     }
 
     function handleBinary(ab) {
       if (state.rtc && state.rtc.active) return; // 已走 P2P 直连
       if (ab.byteLength < 9) return;
+      var now = performance.now();
       state.rxBytesTotal += ab.byteLength;
       if (state.jpegMode) {
-        drawJpegBytes(ab.slice(9));
+        drawJpegBytes(new Uint8Array(ab, 9), now);
         return;
       }
       var view = new DataView(ab);
       var flags = view.getUint8(0);
       var isKey = (flags & 1) === 1;
+      var pts = Number(view.getBigUint64(1));
+      if (pts > state.maxPts) state.maxPts = pts;
+      if (state.minimized && !isKey) {
+        // 丢帧后参考链已中断，沿用关键帧重建路径，隐藏期间不反复请求同步。
+        if (state.decoder) closeDecoder();
+        return;
+      }
       if (!state.decoder || state.decoder.state !== 'configured') {
         if (!isKey) {
           // 解码器已重置：等待下一个关键帧再恢复解码
@@ -711,12 +797,19 @@
         if (!state.decoder) return;
       }
       // 解码队列积压时丢弃当前非关键帧并重置解码器，等下一个关键帧重新同步，避免延迟持续累积
-      if (state.decoder.decodeQueueSize > 12 && !isKey) {
+      if (state.decoder.decodeQueueSize > 3 && !isKey) {
+        state.queueDrops++;
         closeDecoder();
         resync(false);
         return;
       }
-      var pts = Number(view.getBigUint64(1));
+      if (pts > 0) {
+        state.recvAt.set(pts, now);
+        if (state.recvAt.size > 120) {
+          var oldest = state.recvAt.keys().next().value;
+          state.recvAt.delete(oldest);
+        }
+      }
       var data = new Uint8Array(ab, 9);
       try {
         state.decoder.decode(new EncodedVideoChunk({
@@ -739,6 +832,7 @@
       if (rtc.discTimer) { clearTimeout(rtc.discTimer); rtc.discTimer = 0; }
       if (sendClose) send({ type: 'rtc', action: 'close' });
       try { if (rtc.dc) rtc.dc.close(); } catch (e) { /* 忽略 */ }
+      try { if (rtc.dcCtrl) rtc.dcCtrl.close(); } catch (e) { /* 忽略 */ }
       try { if (rtc.pc) rtc.pc.close(); } catch (e) { /* 忽略 */ }
       try { refs.video.pause(); } catch (e) { /* 忽略 */ }
       try { refs.video.srcObject = null; } catch (e) { /* 忽略 */ }
@@ -813,7 +907,11 @@
       state.hasFrame = false;
       state.rtcGotFrame = false;
       state.p2pLastTotal = 0;
+      state.p2pLastDrop = 0;
       state.p2pLastAt = performance.now();
+      state.rtcKbps = 0;
+      state.rtcLastBytes = -1;
+      state.rtcLastBytesAt = 0;
       refs.viewport.classList.add('rd-rtc');
       closeDecoder();
       startVideoFrameCounting(rtc);
@@ -841,9 +939,14 @@
         state.rtcDisabled = true;
         return;
       }
-      var rtc = { pc: pc, dc: null, active: false, connected: false, fallbackTimer: 0, discTimer: 0, offerSent: false, pendingCandidates: [] };
+      var rtc = { pc: pc, dc: null, dcCtrl: null, active: false, connected: false, fallbackTimer: 0, discTimer: 0, offerSent: false, pendingCandidates: [] };
       state.rtc = rtc;
-      try { rtc.dc = pc.createDataChannel('input', { ordered: true }); } catch (e) { rtc.dc = null; }
+      // 被控端支持时：鼠标移动走不可靠无序通道，按键/按钮/滚轮走可靠有序通道；旧版被控端保持单通道有序。
+      var inputReliable = state.inputReliable === true;
+      try { rtc.dc = pc.createDataChannel('input', inputReliable ? { ordered: false, maxRetransmits: 0 } : { ordered: true }); } catch (e) { rtc.dc = null; }
+      if (inputReliable) {
+        try { rtc.dcCtrl = pc.createDataChannel('input-reliable', { ordered: true }); } catch (e) { rtc.dcCtrl = null; }
+      }
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.onicecandidate = function (e) {
         if (state.rtc !== rtc || !e.candidate) return;
@@ -869,6 +972,10 @@
       if (rtc.dc) {
         rtc.dc.onopen = function () { if (state.rtc === rtc) rtc.dcOpen = true; };
         rtc.dc.onclose = function () { if (state.rtc === rtc) rtc.dcOpen = false; };
+      }
+      if (rtc.dcCtrl) {
+        rtc.dcCtrl.onopen = function () { if (state.rtc === rtc) rtc.dcCtrlOpen = true; };
+        rtc.dcCtrl.onclose = function () { if (state.rtc === rtc) rtc.dcCtrlOpen = false; };
       }
       pc.onconnectionstatechange = function () {
         if (state.fatal || state.destroyed || state.rtc !== rtc) return;
@@ -928,9 +1035,23 @@
       }
     }
     function sendInput(obj) {
+      // 按键、滚轮和按钮事件不能越过尚未发送的移动。
+      if (state.pointerMovePending) flushPointerMove();
       var msg = Object.assign({ type: 'input' }, obj);
-      if (state.rtc && state.rtc.active && state.rtc.dc && state.rtc.dc.readyState === 'open') {
-        try { state.rtc.dc.send(JSON.stringify(msg)); return; } catch (e) { /* 退回 WebSocket */ }
+      var rtc = state.rtc;
+      if (rtc && rtc.active) {
+        var dc = null;
+        if (state.inputReliable) {
+          var isMove = obj.kind === 'mouse' && obj.action === 'move';
+          dc = isMove
+            ? (rtc.dc && rtc.dc.readyState === 'open' ? rtc.dc : null)
+            : (rtc.dcCtrl && rtc.dcCtrl.readyState === 'open' ? rtc.dcCtrl : null);
+        } else if (rtc.dc && rtc.dc.readyState === 'open') {
+          dc = rtc.dc;
+        }
+        if (dc) {
+          try { dc.send(JSON.stringify(msg)); return; } catch (e) { /* 退回 WebSocket */ }
+        }
       }
       send(msg);
     }
@@ -944,6 +1065,7 @@
           state.screen = { width: msg.screenWidth, height: msg.screenHeight, display: msg.display };
           if (msg.encoder) state.encoder = msg.encoder;
           if (msg.clipboard) state.clipboardSupported = true;
+          state.inputReliable = msg.inputReliable === true;
           if (msg.rtcSupported) startRTC();
           else state.rtcDisabled = true;
           break;
@@ -951,6 +1073,7 @@
           handleClipboardMsg(msg);
           break;
         case 'config':
+          if (!msg.background && msg.preset === state.preset) clearTimeout(state.restoreTimer);
           configureDecoder(msg);
           break;
         case 'stats':
@@ -999,6 +1122,48 @@
       }
     }
 
+    async function reconnect() {
+      if (state.destroyed || state.reconnecting) return;
+      state.reconnecting = true;
+      refs.reconnect.disabled = true;
+      refs.reconnect.textContent = '重连中…';
+      setMsg('正在重新连接远程桌面…');
+      paintControl('disconnected');
+      clearLocalInput();
+      clearTimers();
+      stopRTC(true);
+      closeDecoder();
+      state.fatal = false;
+      state.hasFrame = false;
+      state.jpegMode = false;
+      state.jpegBusy = false;
+      state.jpegPending = null;
+      if (state.ws) {
+        try { state.ws.close(); } catch (e) { /* 已断开 */ }
+        state.ws = null;
+      }
+      try {
+        var prep = await apiPost('/api/rd/prepare', { sid: ctx.sid });
+        if (state.destroyed) return;
+        state.prep = prep;
+        state.rtcDisabled = false;
+        connectWS();
+        state.statsTimer = setInterval(renderStats, 1000);
+        showToast('远程桌面正在重连…');
+      } catch (err) {
+        if (state.destroyed) return;
+        paintControl('disconnected');
+        setMsg('重连失败：' + (err && err.message ? err.message : err), true);
+        showToast('远程桌面重连失败');
+      } finally {
+        if (!state.destroyed) {
+          state.reconnecting = false;
+          refs.reconnect.disabled = false;
+          refs.reconnect.textContent = '重连';
+        }
+      }
+    }
+
     function connectWS() {
       var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
       var ws;
@@ -1012,12 +1177,11 @@
       ws.binaryType = 'arraybuffer';
       state.ws = ws;
       ws.onopen = function () {
-        if (state.destroyed) return;
+        if (state.destroyed || state.ws !== ws) return;
         setMsg('已连接远端，等待画面…');
-        // 刷新恢复：把上次的画质与自动剪贴板偏好下发给新的被控端实例
-        if (state.pendingQuality && state.pendingQuality !== 'balanced') {
-          send({ type: 'quality', preset: state.pendingQuality });
-        }
+        // 每个窗口独享一个 Agent，重连和刷新时一次下发档位与最小化状态。
+        state.pendingQuality = state.preset;
+        if (state.minimized || state.preset !== 'balanced') resync(true);
         if (state.pendingClipAuto) {
           send({ type: 'clipboard', action: 'auto', enabled: true });
           state.pendingClipAuto = false;
@@ -1027,16 +1191,16 @@
         }, 2000);
       };
       ws.onmessage = function (ev) {
-        if (state.destroyed) return;
+        if (state.destroyed || state.ws !== ws) return;
         if (typeof ev.data === 'string') handleText(ev.data);
         else if (ev.data instanceof ArrayBuffer) handleBinary(ev.data);
       };
       ws.onerror = function () {
-        if (state.destroyed) return;
+        if (state.destroyed || state.ws !== ws) return;
         if (!state.hasFrame) setMsg('远程桌面连接出错，请检查网络或远端环境', false);
       };
       ws.onclose = function () {
-        if (state.destroyed) return;
+        if (state.destroyed || state.ws !== ws) return;
         clearInterval(state.pingTimer);
         state.pingTimer = null;
         stopRTC(false);
@@ -1058,7 +1222,22 @@
       };
     }
 
+    function clearPointerMove() {
+      if (state.pointerMoveTimer !== null) clearTimeout(state.pointerMoveTimer);
+      state.pointerMoveTimer = null;
+      state.pointerMovePending = null;
+    }
+
+    function flushPointerMove() {
+      var p = state.pointerMovePending;
+      clearPointerMove();
+      if (p && isGranted() && !state.destroyed && !state.minimized) {
+        sendInput({ kind: 'mouse', action: 'move', x: p.x, y: p.y });
+      }
+    }
+
     function clearLocalInput() {
+      clearPointerMove();
       state.mouseDown.clear();
       state.wheelAccX = 0;
       state.wheelAccY = 0;
@@ -1069,8 +1248,14 @@
       if (!isGranted()) return;
       var p = normXY(e);
       if (!p) return;
-      // 直接发送（不做 rAF 合并，避免后台标签或低帧率下鼠标移动被延迟）
-      sendInput({ kind: 'mouse', action: 'move', x: p.x, y: p.y });
+      // 固定窗口只更新末坐标，避免连续移动推迟发送或后台 rAF 暂停。
+      state.pointerMovePending = p;
+      if (document.hidden) flushPointerMove();
+      else if (state.pointerMoveTimer === null) {
+        var rtc = state.rtc;
+        var channel = rtc && rtc.active && rtc.dc && rtc.dc.readyState === 'open' ? rtc.dc : state.ws;
+        state.pointerMoveTimer = setTimeout(flushPointerMove, channel && channel.bufferedAmount > 65536 ? 40 : 12);
+      }
     }
 
     function onPointerDown(e) {
@@ -1163,6 +1348,7 @@
       if (e.target === refs.stage) { try { refs.canvas.focus(); } catch (err) { /* 忽略 */ } }
     });
     window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', flushPointerMove);
 
     // ---------- 剪贴板同步（文本） ----------
     function setClipStatus(text) {
@@ -1277,6 +1463,7 @@
 
     // ---------- 工具栏 ----------
     refs.close.addEventListener('click', function () { destroy(); });
+    refs.reconnect.addEventListener('click', function () { reconnect(); });
 
     refs.control.addEventListener('click', function () {
       if (state.control === 'granted') {
@@ -1293,8 +1480,8 @@
     refs.quality.addEventListener('change', function () {
       var preset = refs.quality.value;
       state.preset = preset;
-      state.pendingQuality = '';
-      send({ type: 'quality', preset: preset });
+      state.pendingQuality = preset;
+      resync(true);
       showToast('正在切换画质：' + (PRESET_LABELS[preset] || preset));
       persistState();
     });
@@ -1308,10 +1495,11 @@
     refs.minimize.addEventListener('click', function () { minimizeWindow(); });
     refs.tidy.addEventListener('click', function () { tidyAllRemoteDesktops(); });
     refs.miniTidy.addEventListener('click', function (e) { e.stopPropagation(); tidyAllRemoteDesktops(); });
+    refs.miniReconnect.addEventListener('click', function (e) { e.stopPropagation(); reconnect(); });
     refs.miniRestore.addEventListener('click', function (e) { e.stopPropagation(); restoreWindow(); });
     refs.miniClose.addEventListener('click', function (e) { e.stopPropagation(); destroy(); });
     refs.minibar.addEventListener('click', function (e) {
-      if (e.target === refs.miniTidy || e.target === refs.miniRestore || e.target === refs.miniClose) return;
+      if (e.target === refs.miniTidy || e.target === refs.miniReconnect || e.target === refs.miniRestore || e.target === refs.miniClose) return;
       if (Date.now() < (state.miniDragMovedUntil || 0)) return;
       restoreWindow();
     });
@@ -1439,7 +1627,7 @@
 
     // ---------- 性能面板 ----------
     function renderStats() {
-      if (refs.stats.classList.contains('hidden')) return;
+      if (state.minimized || refs.stats.classList.contains('hidden')) return;
       var now = performance.now();
       var dt = Math.max(0.1, (now - state.statAt) / 1000);
       var fps = (state.drawnFrames - state.statDrawn) / dt;
@@ -1454,14 +1642,19 @@
           var q = refs.video.getVideoPlaybackQuality ? refs.video.getVideoPlaybackQuality() : null;
           if (q) {
             var total = q.totalVideoFrames || 0;
+            var dropped = q.droppedVideoFrames || 0;
             if (!state.p2pLastTotal) {
               state.p2pLastTotal = total;
+              state.p2pLastDrop = dropped;
               state.p2pLastAt = now;
               fps = 0;
             } else {
               var pdt = Math.max(0.1, (now - state.p2pLastAt) / 1000);
-              fps = (total - state.p2pLastTotal) / pdt;
+              // 呈现帧率 = 总解码帧 - 丢帧
+              var shown = (total - state.p2pLastTotal) - (dropped - (state.p2pLastDrop || 0));
+              fps = Math.max(0, shown) / pdt;
               state.p2pLastTotal = total;
+              state.p2pLastDrop = dropped;
               state.p2pLastAt = now;
             }
           }
@@ -1473,10 +1666,13 @@
         pcRef.getStats().then(function (report) {
           if (!state.rtc || state.rtc.pc !== pcRef) return;
           state.rtc.statsBusy = false;
-          var best = null;
+          var best = null, inbound = null;
           report.forEach(function (s) {
             if (s.type === 'candidate-pair' && s.state === 'succeeded' && typeof s.currentRoundTripTime === 'number') {
               if (!best || s.nominated) best = s;
+            }
+            if (s.type === 'inbound-rtp' && (s.kind === 'video' || s.mediaType === 'video') && s.jitterBufferEmittedCount > 0) {
+              inbound = s;
             }
           });
           if (best) {
@@ -1485,15 +1681,26 @@
             var rc = best.remoteCandidateId ? report.get(best.remoteCandidateId) : null;
             if (lc && rc) state.icePath = (lc.candidateType || '?') + ' ↔ ' + (rc.candidateType || '?');
           }
+          if (inbound) {
+            state.rtcJitter = inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount * 1000;
+            if (typeof inbound.bytesReceived === 'number') {
+              var tNow = performance.now();
+              if (state.rtcLastBytes >= 0 && tNow > state.rtcLastBytesAt) {
+                state.rtcKbps = Math.max(0, (inbound.bytesReceived - state.rtcLastBytes) * 8 / 1000 / ((tNow - state.rtcLastBytesAt) / 1000));
+              }
+              state.rtcLastBytes = inbound.bytesReceived;
+              state.rtcLastBytesAt = tNow;
+            }
+          }
         }).catch(function () { if (state.rtc) state.rtc.statsBusy = false; });
       }
       var rxRow = p2p
-        ? (state.agentStats ? state.agentStats.kbps + ' kbps (P2P)' : '—')
+        ? (state.rtcKbps ? Math.round(state.rtcKbps) + ' kbps (P2P)' : (state.agentStats ? state.agentStats.kbps + ' kbps (编码端)' : '—'))
         : Math.round(kbps) + ' kbps';
       var rows = [
         ['传输通道', p2p ? 'P2P 直连 (WebRTC/UDP)' : 'SSH 中继 (WebSocket/TCP)'],
         ['ICE 路径', p2p ? (state.icePath || '协商中…') : '—'],
-        ['输入通道', (state.rtc && state.rtc.dc && state.rtc.dc.readyState === 'open') ? 'DataChannel (P2P)' : 'WebSocket'],
+        ['输入通道', (state.rtc && ((state.rtc.dcCtrl && state.rtc.dcCtrl.readyState === 'open') || (!state.inputReliable && state.rtc.dc && state.rtc.dc.readyState === 'open'))) ? 'DataChannel (P2P)' : 'WebSocket'],
         ['编码器', state.encoder || '—'],
         ['画质', (PRESET_LABELS[state.preset] || state.preset || '—')],
         ['分辨率', (state.videoW || '—') + ' × ' + (state.videoH || '—')],
@@ -1502,20 +1709,32 @@
         ['编码端', state.agentStats ? state.agentStats.fps + ' fps / ' + state.agentStats.kbps + ' kbps' : '—'],
         ['丢帧/丢包', state.agentStats ? String(state.agentStats.dropped || 0) + ' / ' + String(state.agentStats.loss || 0) : '—'],
         ['解码队列', p2p ? '原生 WebRTC' : (state.jpegMode ? 'JPEG 直绘' : (state.decoder ? String(state.decoder.decodeQueueSize) : '—'))],
+        ['帧处理延迟', p2p ? (state.rtcJitter ? '抖动缓冲 ' + state.rtcJitter.toFixed(1) + ' ms' : '—') : (latencySummary() || '—')],
+        ['丢旧帧', (state.staleDrops || state.queueDrops) ? (state.staleDrops + ' 过期 / ' + state.queueDrops + ' 积压') : '0'],
         ['网络往返', p2p ? (state.rtcRtt ? state.rtcRtt + ' ms (P2P)' : '—') : (state.rtt ? Math.round(state.rtt) + ' ms (WS)' : '—')],
         ['远端显示', state.screen ? state.screen.display + ' · ' + state.screen.width + '×' + state.screen.height : '—'],
       ];
-      refs.stats.textContent = '';
-      rows.forEach(function (r) {
-        var row = document.createElement('div');
-        row.className = 'rd-stat';
-        var k = document.createElement('span');
-        k.textContent = r[0];
-        var v = document.createElement('b');
-        v.textContent = r[1];
-        row.appendChild(k);
-        row.appendChild(v);
-        refs.stats.appendChild(row);
+      if (!state.statsValues) {
+        refs.stats.textContent = '';
+        state.statsValues = rows.map(function (r) {
+          var row = document.createElement('div');
+          row.className = 'rd-stat';
+          var k = document.createElement('span');
+          k.textContent = r[0];
+          var v = document.createElement('b');
+          row.appendChild(k);
+          row.appendChild(v);
+          refs.stats.appendChild(row);
+          return { key: r[0], label: k, value: v };
+        });
+      }
+      rows.forEach(function (r, i) {
+        var entry = state.statsValues[i];
+        if (entry.key !== r[0]) {
+          entry.key = r[0];
+          entry.label.textContent = r[0];
+        }
+        if (entry.value.textContent !== r[1]) entry.value.textContent = r[1];
       });
     }
 
@@ -1562,6 +1781,7 @@
     }
 
     function clearTimers() {
+      clearTimeout(state.restoreTimer);
       if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
       if (state.statsTimer) { clearInterval(state.statsTimer); state.statsTimer = null; }
       if (state.toastTimer) { clearTimeout(state.toastTimer); state.toastTimer = null; }
@@ -1585,6 +1805,7 @@
       state.jpegBusy = false;
       state.jpegPending = null;
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', flushPointerMove);
       window.removeEventListener('resize', onWindowResize);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       if (state.ro) { try { state.ro.disconnect(); } catch (e) { /* 忽略 */ } state.ro = null; }
@@ -1603,7 +1824,7 @@
         state.prep = prep;
         setMsg('正在启动远端桌面组件…');
         connectWS();
-        state.statsTimer = setInterval(renderStats, 500);
+        state.statsTimer = setInterval(renderStats, 1000);
       } catch (err) {
         if (state.destroyed) return;
         paintControl('disconnected');

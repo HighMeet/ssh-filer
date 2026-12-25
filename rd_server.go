@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -390,6 +391,90 @@ func (a *rdAgentConn) Close() {
 
 // ---------- HTTP 接口 ----------
 
+const rdEnvCacheTTL = 5 * time.Second
+const rdEnvCacheLimit = 256
+
+type rdTarget struct {
+	sess                 *Session
+	client               *ssh.Client
+	id, host, user, home string
+	port                 int
+}
+
+func rdTargetOf(s *Session) rdTarget {
+	return rdTarget{s, s.sshClient, s.ID, s.Host, s.User, s.Home, s.Port}
+}
+
+type rdEnvCacheEntry struct {
+	target  rdTarget
+	env     rdEnvInfo
+	expires time.Time
+	timer   *time.Timer
+}
+
+type rdEnvCache map[string]*rdEnvCacheEntry
+
+var rdPrepared = make(rdEnvCache)
+var rdPreparedMu sync.Mutex
+
+func (c rdEnvCache) store(target rdTarget, env rdEnvInfo) {
+	rdPreparedMu.Lock()
+	defer rdPreparedMu.Unlock()
+	id := target.id
+	if old := c[id]; old != nil {
+		old.timer.Stop()
+	} else if len(c) >= rdEnvCacheLimit {
+		return // 缓存满时退回正常探测
+	}
+	e := &rdEnvCacheEntry{target: target, env: env, expires: time.Now().Add(rdEnvCacheTTL)}
+	c[id] = e
+	e.timer = time.AfterFunc(rdEnvCacheTTL, func() {
+		rdPreparedMu.Lock()
+		defer rdPreparedMu.Unlock()
+		if c[id] == e {
+			delete(c, id)
+		}
+	})
+}
+
+// WS 在检查 Agent 和升级前消费一次，任何后续失败都不会留下可重用结果。
+func (c rdEnvCache) take(target rdTarget) (rdEnvInfo, bool) {
+	rdPreparedMu.Lock()
+	defer rdPreparedMu.Unlock()
+	e := c[target.id]
+	if e == nil {
+		return rdEnvInfo{}, false
+	}
+	delete(c, target.id)
+	e.timer.Stop()
+	if e.target != target || !time.Now().Before(e.expires) {
+		return rdEnvInfo{}, false
+	}
+	return e.env, true
+}
+
+func rdInitEnv(s *Session, prepare bool, detect func(*Session) (rdEnvInfo, error), ensure func(*Session, *rdEnvInfo) error) (rdEnvInfo, int, error) {
+	if !s.isSSH() || s.sshClient == nil || s.sftpClient == nil {
+		return rdEnvInfo{}, http.StatusBadRequest, errors.New("远程桌面仅支持 SSH 文件仓库")
+	}
+	target := rdTargetOf(s)
+	env, hit := rdPrepared.take(target)
+	if prepare || !hit {
+		var err error
+		env, err = detect(s)
+		if err != nil {
+			return rdEnvInfo{}, http.StatusBadRequest, err
+		}
+	}
+	if err := ensure(s, &env); err != nil {
+		return rdEnvInfo{}, http.StatusInternalServerError, fmt.Errorf("部署远端桌面组件失败：%w", err)
+	}
+	if prepare {
+		rdPrepared.store(target, env)
+	}
+	return env, http.StatusOK, nil
+}
+
 func handleRDPrepare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Sid string `json:"sid"`
@@ -403,17 +488,9 @@ func handleRDPrepare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !sess.isSSH() {
-		writeErr(w, http.StatusBadRequest, "远程桌面仅支持 SSH 文件仓库")
-		return
-	}
-	env, err := rdDetectEnv(sess)
+	env, status, err := rdInitEnv(sess, true, rdDetectEnv, rdEnsureAgent)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := rdEnsureAgent(sess, &env); err != nil {
-		writeErr(w, http.StatusInternalServerError, "部署远端桌面组件失败："+err.Error())
+		writeErr(w, status, err.Error())
 		return
 	}
 	writeJSON(w, map[string]any{
@@ -436,26 +513,103 @@ var rdUpgrader = websocket.Upgrader{
 }
 
 type rdWSWriter struct {
-	mu sync.Mutex
-	ws *websocket.Conn
+	mu          sync.Mutex
+	ws          *websocket.Conn
+	lastSlowLog time.Time
 }
 
 func (w *rdWSWriter) write(mt int, data []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_ = w.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return w.ws.WriteMessage(mt, data)
+	start := time.Now()
+	if err := w.ws.SetWriteDeadline(start.Add(10 * time.Second)); err != nil {
+		return err
+	}
+	err := w.ws.WriteMessage(mt, data)
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond && start.Sub(w.lastSlowLog) >= 5*time.Second {
+		w.lastSlowLog = start
+		log.Printf("rd relay slow write: type=%d bytes=%d elapsed=%s failed=%t", mt, len(data), elapsed, err != nil)
+	}
+	return err
 }
 
 func (w *rdWSWriter) text(b []byte) error   { return w.write(websocket.TextMessage, b) }
 func (w *rdWSWriter) binary(b []byte) error { return w.write(websocket.BinaryMessage, b) }
 
-func (w *rdWSWriter) json(v any) {
+func (w *rdWSWriter) json(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
+		return err
+	}
+	return w.text(b)
+}
+
+// 单生产者入队，单写协程消费。
+type rdVideoQueue struct {
+	frames  chan []byte
+	pending sync.WaitGroup
+	waitKey bool
+}
+
+// 每个槽只有一个生产者，消费者只会腾出空间；替换旧值无需等待网络写入。
+type rdLatestJSON chan []byte
+
+func (slot rdLatestJSON) replace(payload []byte) {
+	select {
+	case <-slot:
+	default:
+	}
+	slot <- payload
+}
+
+func (slot rdLatestJSON) pong(t any) error {
+	payload, err := json.Marshal(map[string]any{"type": "pong", "t": t})
+	if err == nil {
+		slot.replace(payload)
+	}
+	return err
+}
+
+// 仅由调用 push 的 Agent 读取协程执行，确保 Wait 与下一次 Add 串行。
+func (q *rdVideoQueue) forwardJSON(payload []byte, stats rdLatestJSON, write func([]byte) error) (bool, error) {
+	var msg struct {
+		Type string `json:"type"`
+	}
+	valid := json.Unmarshal(payload, &msg) == nil
+	if valid && msg.Type == "stats" {
+		stats.replace(payload)
+		return false, nil
+	}
+	q.pending.Wait()
+	return valid && msg.Type == "error", write(payload)
+}
+
+func (q *rdVideoQueue) push(frame []byte) {
+	if len(frame) < rdVideoHeaderLen {
 		return
 	}
-	_ = w.text(b)
+	key := frame[0]&rdVideoFlagKey != 0
+	if key {
+		// JPEG 每帧独立；H.264 的新关键帧也可替代整个待发参考链。
+		q.waitKey = false
+		for len(q.frames) > 0 {
+			select {
+			case <-q.frames:
+				q.pending.Done()
+			default:
+			}
+		}
+	} else if q.waitKey {
+		return
+	}
+	q.pending.Add(1)
+	select {
+	case q.frames <- frame:
+	default:
+		q.pending.Done()
+		// 队列中的前缀仍可解码，跳过依赖缺失帧的后续增量帧。
+		q.waitKey = true
+	}
 }
 
 func handleRDWS(w http.ResponseWriter, r *http.Request) {
@@ -465,13 +619,9 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	env, err := rdDetectEnv(sess)
+	env, status, err := rdInitEnv(sess, false, rdDetectEnv, rdEnsureAgent)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := rdEnsureAgent(sess, &env); err != nil {
-		writeErr(w, http.StatusInternalServerError, "部署远端桌面组件失败："+err.Error())
+		writeErr(w, status, err.Error())
 		return
 	}
 	ws, err := rdUpgrader.Upgrade(w, r, nil)
@@ -487,10 +637,42 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer agent.Close()
 
-	done := make(chan string, 2)
+	done := make(chan string, 3)
+	depth := 4
+	if env.Windows {
+		depth = 1
+	}
+	video := rdVideoQueue{frames: make(chan []byte, depth)}
+	stats, pongs := make(rdLatestJSON, 1), make(rdLatestJSON, 1)
+	go func() {
+		for {
+			var err error
+			select {
+			case frame, ok := <-video.frames:
+				if !ok {
+					return
+				}
+				err = writer.binary(frame)
+				video.pending.Done()
+			case payload := <-pongs:
+				err = writer.text(payload)
+			case payload := <-stats:
+				err = writer.text(payload)
+			}
+			if err != nil {
+				done <- ""
+				// 写失败后仍需释放有序消息的等待，直到 Agent 读取协程退出。
+				for range video.frames {
+					video.pending.Done()
+				}
+				return
+			}
+		}
+	}()
 
 	// Agent -> 浏览器
 	go func() {
+		defer close(video.frames)
 		explicitErr := false
 		for {
 			typ, payload, rerr := rdReadFrame(agent.stdout)
@@ -509,18 +691,11 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 			}
 			switch typ {
 			case rdMsgVideo:
-				if werr := writer.binary(payload); werr != nil {
-					done <- ""
-					return
-				}
+				video.push(payload)
 			case rdMsgJSON:
-				var probe struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(payload, &probe) == nil && probe.Type == "error" {
-					explicitErr = true
-				}
-				if werr := writer.text(payload); werr != nil {
+				isError, werr := video.forwardJSON(payload, stats, writer.text)
+				explicitErr = explicitErr || isError
+				if werr != nil {
 					done <- ""
 					return
 				}
@@ -546,7 +721,10 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 			}
 			switch msg.Type {
 			case "ping":
-				writer.json(map[string]any{"type": "pong", "t": msg.T})
+				if err := pongs.pong(msg.T); err != nil {
+					done <- ""
+					return
+				}
 			case "input", "control", "quality", "rtc", "clipboard":
 				line := append(append([]byte{}, data...), '\n')
 				if _, werr := agent.stdin.Write(line); werr != nil {

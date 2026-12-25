@@ -47,10 +47,11 @@ type inputCmd struct {
 }
 
 type presetDef struct {
-	Name     string
-	MaxWidth int
-	FPS      int
-	Quality  int
+	Name       string
+	MaxWidth   int
+	FPS        int
+	Quality    int
+	Background bool
 }
 
 var winPresets = map[string]presetDef{
@@ -64,6 +65,15 @@ func winPresetOf(name string) presetDef {
 		return p
 	}
 	return winPresets["balanced"]
+}
+
+func winStreamPreset(cmd inputCmd) presetDef {
+	p := winPresetOf(cmd.Preset)
+	if cmd.Action == "background" {
+		p.Background = true
+		p.FPS = 4
+	}
+	return p
 }
 
 type options struct {
@@ -92,11 +102,10 @@ type winAgent struct {
 	keys    map[uint8]bool
 	buttons map[int]bool
 
-	clipMu   sync.Mutex
+	// ctlMu 同时保护控制权限和剪贴板轮询会话。
 	clipAuto bool
-	clipSeen bool
-	clipLast string
-	clipSelf string
+	clipStop chan struct{}
+	clipLast *string
 
 	shutdown chan struct{}
 	shutOnce sync.Once
@@ -143,7 +152,6 @@ func main() {
 		"clipboard":    true,
 		"tray":         false,
 	})
-	go a.clipboardPoll()
 	a.startEncoder(winPresetOf(opt.Preset))
 
 	reader := bufio.NewReaderSize(os.Stdin, 64*1024)
@@ -227,7 +235,7 @@ func (a *winAgent) handleCommand(cmd inputCmd) {
 			a.releaseControl()
 		}
 	case "quality":
-		a.startEncoder(winPresetOf(cmd.Preset))
+		a.startEncoder(winStreamPreset(cmd))
 	case "clipboard":
 		a.handleClipboard(cmd)
 	}
@@ -284,6 +292,7 @@ func (a *winAgent) promptControl() {
 			return
 		}
 		a.control = controlGranted
+		a.updateClipboardPollLocked()
 		a.ctlMu.Unlock()
 		a.writeJSON(map[string]any{"type": "control", "state": "granted"})
 		return
@@ -303,6 +312,7 @@ func (a *winAgent) releaseControl() {
 	a.ctlMu.Lock()
 	if a.control == controlGranted || a.control == controlPending {
 		a.control = controlReadOnly
+		a.updateClipboardPollLocked()
 	}
 	a.ctlMu.Unlock()
 	a.releaseAllInputs()
@@ -376,21 +386,26 @@ func (a *winAgent) encodeOnce(stop <-chan struct{}, preset presetDef) {
 		quality = 65
 	}
 	a.writeJSON(map[string]any{
-		"type":     "config",
-		"codec":    "jpeg",
-		"width":    ow,
-		"height":   oh,
-		"fps":      fps,
-		"preset":   preset.Name,
-		"encoder":  "Windows GDI/JPEG",
-		"encoding": "jpeg",
+		"type":       "config",
+		"codec":      "jpeg",
+		"width":      ow,
+		"height":     oh,
+		"fps":        fps,
+		"background": preset.Background,
+		"preset":     preset.Name,
+		"encoder":    "Windows GDI/JPEG",
+		"encoding":   "jpeg",
 	})
 
 	interval := time.Second / time.Duration(fps)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	var buf []byte
+	const headerSize = 9
+	payload := make([]byte, headerSize)
+	payload[0] = 1
+	w := &sliceWriter{buf: &payload}
+	var lastSent time.Time
 	var frames, encodedBytes, lastFrames, lastBytes int64
 	lastStat := time.Now()
 	for {
@@ -403,21 +418,23 @@ func (a *winAgent) encodeOnce(stop <-chan struct{}, preset presetDef) {
 				a.writeError("Windows 屏幕采集失败：" + gerr.Error())
 				return
 			}
-			buf = buf[:0]
-			w := &sliceWriter{buf: &buf}
-			if jerr := jpeg.Encode(w, img, &jpeg.Options{Quality: quality}); jerr != nil {
-				a.writeError("Windows 画面编码失败：" + jerr.Error())
-				return
+			if capt.changed || lastSent.IsZero() {
+				payload = payload[:headerSize]
+				if jerr := jpeg.Encode(w, img, &jpeg.Options{Quality: quality}); jerr != nil {
+					a.writeError("Windows 画面编码失败：" + jerr.Error())
+					return
+				}
 			}
-			payload := make([]byte, 9+len(buf))
-			payload[0] = 1
-			binary.BigEndian.PutUint64(payload[1:9], uint64(now.UnixMicro()))
-			copy(payload[9:], buf)
-			if werr := a.writeFrame(msgVideo, payload); werr != nil {
-				return
+			// 静止时定期重发完整 JPEG，丢帧后无需等待桌面变化即可恢复。
+			if capt.changed || lastSent.IsZero() || now.Sub(lastSent) >= 500*time.Millisecond {
+				binary.BigEndian.PutUint64(payload[1:9], uint64(now.UnixMicro()))
+				if werr := a.writeFrame(msgVideo, payload); werr != nil {
+					return
+				}
+				lastSent = now
+				frames++
+				encodedBytes += int64(len(payload) - headerSize)
 			}
-			frames++
-			encodedBytes += int64(len(buf))
 			if dt := now.Sub(lastStat).Seconds(); dt >= 1 {
 				fpsNow := float64(frames-lastFrames) / dt
 				kbps := float64(encodedBytes-lastBytes) * 8 / 1000 / dt
@@ -456,40 +473,52 @@ func (s *sliceWriter) Write(p []byte) (int, error) {
 
 // ---------- 剪贴板 ----------
 
-func (a *winAgent) clipboardPoll() {
+func (a *winAgent) updateClipboardPollLocked() {
+	enabled := a.clipAuto && a.control == controlGranted
+	if enabled == (a.clipStop != nil) {
+		return
+	}
+	a.clipLast = nil
+	if !enabled {
+		close(a.clipStop)
+		a.clipStop = nil
+		return
+	}
+	a.clipStop = make(chan struct{})
+	go a.clipboardPoll(a.clipStop, readWinClipboard)
+}
+
+func (a *winAgent) clipboardPoll(stop <-chan struct{}, read func() (string, bool)) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		a.ctlMu.Lock()
+		if a.clipStop != stop {
+			a.ctlMu.Unlock()
+			return
+		}
+		last := a.clipLast
+		a.ctlMu.Unlock()
+
+		if text, ok := read(); ok {
+			// 首次成功读取只建基线。读取期间停用或手动写入时丢弃旧结果。
+			a.ctlMu.Lock()
+			changed := false
+			if a.clipStop == stop && a.clipLast == last {
+				changed = last != nil && *last != text
+				a.clipLast = &text
+			}
+			a.ctlMu.Unlock()
+			if changed {
+				a.writeJSON(map[string]any{"type": "clipboard", "action": "change", "text": text})
+			}
+		}
 		select {
 		case <-a.shutdown:
 			return
+		case <-stop:
+			return
 		case <-ticker.C:
-			text, ok := readWinClipboard()
-			if !ok {
-				continue
-			}
-			a.clipMu.Lock()
-			if !a.clipSeen {
-				a.clipSeen = true
-				a.clipLast = text
-				a.clipMu.Unlock()
-				continue
-			}
-			if text == a.clipLast {
-				a.clipMu.Unlock()
-				continue
-			}
-			a.clipLast = text
-			if a.clipSelf == text {
-				a.clipSelf = ""
-				a.clipMu.Unlock()
-				continue
-			}
-			auto := a.clipAuto
-			a.clipMu.Unlock()
-			if auto && a.isControlGranted() {
-				a.writeJSON(map[string]any{"type": "clipboard", "action": "change", "text": text})
-			}
 		}
 	}
 }
@@ -497,9 +526,10 @@ func (a *winAgent) clipboardPoll() {
 func (a *winAgent) handleClipboard(cmd inputCmd) {
 	switch cmd.Action {
 	case "auto":
-		a.clipMu.Lock()
+		a.ctlMu.Lock()
 		a.clipAuto = cmd.Enabled
-		a.clipMu.Unlock()
+		a.updateClipboardPollLocked()
+		a.ctlMu.Unlock()
 		msg := "自动同步已开启"
 		if !cmd.Enabled {
 			msg = "自动同步已关闭"
@@ -525,15 +555,16 @@ func (a *winAgent) handleClipboard(cmd inputCmd) {
 			a.writeJSON(map[string]any{"type": "clipboard", "action": "ack", "ok": false, "message": "剪贴板文本超过 256KB 限制"})
 			return
 		}
-		if err := writeWinClipboard(cmd.Text); err != nil {
+		a.ctlMu.Lock()
+		err := writeWinClipboard(cmd.Text)
+		if err == nil && a.clipStop != nil {
+			a.clipLast = &cmd.Text
+		}
+		a.ctlMu.Unlock()
+		if err != nil {
 			a.writeJSON(map[string]any{"type": "clipboard", "action": "ack", "ok": false, "message": err.Error()})
 			return
 		}
-		a.clipMu.Lock()
-		a.clipSeen = true
-		a.clipLast = cmd.Text
-		a.clipSelf = cmd.Text
-		a.clipMu.Unlock()
 		a.writeJSON(map[string]any{"type": "clipboard", "action": "ack", "ok": true, "message": ""})
 	}
 }

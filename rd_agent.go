@@ -39,12 +39,16 @@ type rdPresetDef struct {
 	MaxWidth    int
 	FPS         int
 	BitrateKbps int
+	Background  bool
 }
 
 var rdPresets = map[string]rdPresetDef{
 	"smooth":   {Name: "smooth", MaxWidth: 1280, FPS: 30, BitrateKbps: 1800},
 	"balanced": {Name: "balanced", MaxWidth: 1920, FPS: 60, BitrateKbps: 5000},
 	"sharp":    {Name: "sharp", MaxWidth: 2560, FPS: 60, BitrateKbps: 10000},
+	// 高帧率档位：降低采集采样等待，受显示器刷新率与编码能力限制。
+	"fps90":  {Name: "fps90", MaxWidth: 1280, FPS: 90, BitrateKbps: 3000},
+	"fps120": {Name: "fps120", MaxWidth: 1280, FPS: 120, BitrateKbps: 4000},
 }
 
 func rdPresetOf(name string) rdPresetDef {
@@ -52,6 +56,17 @@ func rdPresetOf(name string) rdPresetDef {
 		return p
 	}
 	return rdPresets["balanced"]
+}
+
+// quality 始终携带原档位；只对本次编码的副本降采样，普通 quality 仍强制刷新关键帧。
+func rdStreamPreset(cmd rdInputCmd) rdPresetDef {
+	p := rdPresetOf(cmd.Preset)
+	if cmd.Action == "background" {
+		p.Background = true
+		p.FPS = 4
+		p.BitrateKbps = 600
+	}
+	return p
 }
 
 type rdEncoderKind string
@@ -168,15 +183,16 @@ func runRDAgent(opts rdAgentOptions) error {
 		os.Exit(0)
 	}()
 	a.writeJSON(map[string]any{
-		"type":         "ready",
-		"display":      display,
-		"screenWidth":  sw,
-		"screenHeight": sh,
-		"control":      a.control,
-		"encoder":      a.enc.Label,
-		"rtcSupported": true,
-		"clipboard":    a.helperAvailable(),
-		"tray":         a.helperAvailable(),
+		"type":          "ready",
+		"display":       display,
+		"screenWidth":   sw,
+		"screenHeight":  sh,
+		"control":       a.control,
+		"encoder":       a.enc.Label,
+		"rtcSupported":  true,
+		"inputReliable": true,
+		"clipboard":     a.helperAvailable(),
+		"tray":          a.helperAvailable(),
 	})
 	a.startEncoder(rdPresetOf(opts.Preset))
 
@@ -267,7 +283,7 @@ func (a *rdAgent) handleCommand(cmd rdInputCmd) {
 			a.releaseControl()
 		}
 	case "quality":
-		a.startEncoder(rdPresetOf(cmd.Preset))
+		a.startEncoder(rdStreamPreset(cmd))
 	case "clipboard":
 		a.handleClipboard(cmd)
 	}
@@ -460,6 +476,7 @@ type xdoStream struct {
 
 func startXdo(display, xauth string) (*xdoStream, error) {
 	cmd := exec.Command("xdotool", "-")
+	rdSetPdeathsig(cmd)
 	cmd.Env = rdWithEnv(os.Environ(), display, xauth)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -848,7 +865,8 @@ func rdDetectEncoder(display, xauth string) rdEncoderCandidate {
 
 // rdEncoderOutputArgs 生成编码器参数（从 -vf 开始，不含输入与 RTP 输出地址）
 func rdEncoderOutputArgs(c rdEncoderCandidate, ow, oh, kbps, fps int, vf string) []string {
-	gop := fps * 2
+	// 1 秒一个关键帧：丢包或解码器重置后更快恢复，减少卡顿等待。
+	gop := fps
 	if gop <= 0 {
 		gop = 60
 	}
@@ -901,7 +919,7 @@ func rdEncoderOutputArgs(c rdEncoderCandidate, ow, oh, kbps, fps int, vf string)
 			"-profile:v", "baseline", "-pix_fmt", "yuv420p",
 			"-g", strconv.Itoa(gop), "-keyint_min", strconv.Itoa(gop), "-sc_threshold", "0", "-bf", "0",
 			"-b:v", br, "-maxrate", mrate, "-bufsize", bufsize,
-			"-x264-params", "repeat-headers=1:aud=1",
+			"-x264-params", "repeat-headers=1:aud=1:sliced-threads=1:sync-lookahead=0:rc-lookahead=0:bframes=0",
 		)
 	}
 	return args
@@ -918,6 +936,10 @@ func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, c
 	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
+		// 关闭探测缓冲并把采集输入队列压到 1 帧，避免编码前积压旧画面。
+		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-probesize", "32", "-analyzeduration", "0",
+		"-thread_queue_size", "1",
 	}
 	if c.Kind == rdEncVAAPI {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
@@ -949,6 +971,7 @@ func rdBuildEncodeArgs(display string, sw, sh, ow, oh int, preset rdPresetDef, c
 	}
 	args = append(args, rdEncoderOutputArgs(c, ow, oh, kbps, fps, vf)...)
 	args = append(args,
+		"-flush_packets", "1",
 		"-f", "rtp", "-payload_type", "96",
 		fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1200", port),
 	)
@@ -966,6 +989,7 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 	port := udpConn.LocalAddr().(*net.UDPAddr).Port
 	args := rdBuildEncodeArgs(a.display, a.screenW, a.screenH, ow, oh, preset, a.enc, port)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	rdSetPdeathsig(cmd)
 	cmd.Env = a.env()
 	var errBuf rdLimitedBuffer
 	errBuf.Limit = 4096
@@ -1003,6 +1027,7 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 	}
 	duration := time.Duration(time.Second / time.Duration(fps))
 	encLabel := a.enc.Label
+	var relayPayload []byte
 	var asm *rdRTPAssembler
 	asm = &rdRTPAssembler{
 		width:       ow,
@@ -1016,13 +1041,18 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 				"width":       ow,
 				"height":      oh,
 				"fps":         preset.FPS,
+				"background":  preset.Background,
 				"preset":      preset.Name,
 				"encoder":     encLabel,
 			})
 		},
 		onFrame: func(flags byte, pts int64, avcc, annexb []byte) {
 			if !a.sendRTCFrame(annexb, duration) {
-				payload := make([]byte, rdVideoHeaderLen+len(avcc))
+				n := rdVideoHeaderLen + len(avcc)
+				if cap(relayPayload) < n {
+					relayPayload = make([]byte, n, n+n/4)
+				}
+				payload := relayPayload[:n]
 				payload[0] = flags
 				binary.BigEndian.PutUint64(payload[1:9], uint64(pts))
 				copy(payload[9:], avcc)

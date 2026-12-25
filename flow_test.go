@@ -12,7 +12,7 @@ import (
 )
 
 // setupFlowStub 在临时目录上启动进程内 SFTP 服务，用于验证演练、撤销与时光机逻辑。
-func setupFlowStub(t *testing.T) (string, *Session) {
+func setupFlowStub(t testing.TB) (string, *Session) {
 	t.Helper()
 	d := t.TempDir()
 	t.Chdir(d)

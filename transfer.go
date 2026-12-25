@@ -777,7 +777,9 @@ func (p *planner) uniqueName(dst string) (string, bool) {
 	}
 	for i := 1; i < 10000; i++ {
 		cand := path.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if fi, _ := p.exists(cand); fi == nil {
+		if fi, err := p.exists(cand); err != nil {
+			return "", false
+		} else if fi == nil {
 			return cand, true
 		}
 	}
@@ -828,11 +830,20 @@ func (p *planner) addSourceAt(src, dst string) {
 }
 
 func (p *planner) addDir(src, dst, rel string) {
-	existing, err := p.exists(dst)
-	if err != nil {
-		p.addErr("检查目标目录失败 %s：%v", dst, err)
-		return
+	p.scanDir(src, dst, rel, false)
+}
+
+func (p *planner) scanDir(src, dst, rel string, parentMissing bool) {
+	var existing os.FileInfo
+	if !parentMissing {
+		var err error
+		existing, err = p.exists(dst)
+		if err != nil {
+			p.addErr("检查目标目录失败 %s：%v", dst, err)
+			return
+		}
 	}
+	original := dst
 	if p.mirror && existing != nil && !existing.IsDir() {
 		// 镜像模式：目标同名文件与源目录冲突，直接移除后创建目录
 		if p.preview {
@@ -887,6 +898,21 @@ func (p *planner) addDir(src, dst, rel string) {
 		p.addErr("读取目录失败 %s：%v", src, err)
 		return
 	}
+	missing := existing == nil || dst != original
+	var files map[string]os.FileInfo
+	if !missing {
+		// 只在本层有多个待扫描的常规文件时读取目标目录。
+		count := 0
+		for _, e := range entries {
+			if e.Mode().IsRegular() && !p.isExcluded(e.Name(), path.Join(rel, e.Name())) {
+				count++
+				if count == 2 {
+					files = p.listTargetFiles(dst)
+					break
+				}
+			}
+		}
+	}
 	for _, e := range entries {
 		childRel := path.Join(rel, e.Name())
 		if p.isExcluded(e.Name(), childRel) {
@@ -910,27 +936,54 @@ func (p *planner) addDir(src, dst, rel string) {
 				p.addErr("跳过特殊文件 %s", cs)
 				continue
 			}
-			p.addFile(cs, cd, target)
+			p.scanFile(cs, cd, target, missing, nil)
 			continue
 		}
 		if mode.IsDir() {
-			p.addDir(cs, cd, childRel)
+			p.scanDir(cs, cd, childRel, missing)
 			continue
 		}
 		if mode.IsRegular() {
-			p.addFile(cs, cd, e)
+			p.scanFile(cs, cd, e, missing, files[e.Name()])
 			continue
 		}
 		p.addErr("跳过特殊文件 %s", cs)
 	}
 }
 
-func (p *planner) addFile(src, dst string, fi os.FileInfo) {
-	origDst := dst
-	existing, err := p.exists(dst)
+func (p *planner) listTargetFiles(dst string) map[string]os.FileInfo {
+	entries, err := p.dst.ReadDir(dst)
 	if err != nil {
-		p.addErr("检查目标文件失败 %s：%v", dst, err)
-		return
+		return nil
+	}
+	files := make(map[string]os.FileInfo, len(entries))
+	for _, entry := range entries {
+		// 部分仓库用 Unix 纪元表示未知时间，不能据此判断增量文件。
+		if entry == nil || !entry.Mode().IsRegular() || entry.Size() < 0 || entry.ModTime().Unix() <= 0 {
+			continue
+		}
+		// WebDAV 未返回 Content-Length 时也会得到 0，需单独确认。
+		if _, ok := entry.(repoFileInfo); ok && entry.Size() == 0 {
+			continue
+		}
+		files[entry.Name()] = entry
+	}
+	return files
+}
+
+func (p *planner) addFile(src, dst string, fi os.FileInfo) {
+	p.scanFile(src, dst, fi, false, nil)
+}
+
+func (p *planner) scanFile(src, dst string, fi os.FileInfo, parentMissing bool, existing os.FileInfo) {
+	origDst := dst
+	if !parentMissing && existing == nil {
+		var err error
+		existing, err = p.exists(dst)
+		if err != nil {
+			p.addErr("检查目标文件失败 %s：%v", dst, err)
+			return
+		}
 	}
 	if p.mirror && existing != nil && existing.IsDir() {
 		// 镜像模式：目标同名目录与源文件冲突，移除后写入文件
@@ -1283,6 +1336,10 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 	}
 
 	// 4. 先顺序创建所有目录（建目录开销很小），再并发拷贝文件
+	var seenParent map[string]bool
+	if len(opts.Items) > 0 && len(files) > 0 {
+		seenParent = make(map[string]bool)
+	}
 	for _, d := range dirs {
 		if job.isCanceled() {
 			finish("canceled", "已取消")
@@ -1290,11 +1347,12 @@ func runTransfer(job *Job, srcSess, dstSess *Session, srcPaths []string, dstDir 
 		}
 		if err := p.dst.MkdirAll(d); err != nil {
 			job.addError(fmt.Sprintf("创建目录失败 %s：%v", d, err))
+		} else if seenParent != nil {
+			seenParent[d] = true
 		}
 	}
-	// 传输篮允许自定义目标子路径：补齐目标文件的上级目录
-	if len(opts.Items) > 0 && len(files) > 0 {
-		seenParent := map[string]bool{}
+	// 传输篮只补建尚未成功创建的父目录，避免重复远程检查。
+	if seenParent != nil {
 		for _, op := range files {
 			pd := path.Dir(op.dst)
 			if seenParent[pd] {
