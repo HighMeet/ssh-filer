@@ -1,5 +1,5 @@
-const CACHE_NAME = 'filebridge-shell-v58-rdperf5';
-const SHELL = ['/', '/index.html', '/style.css?v=20261224-choose2', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-repo6', '/rd.css?v=20261224-rdssh2', '/rd.js?v=20261225-rdperf5', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas7', '/zen.css?v=20261224-zen1', '/repo.css?v=20261224-repo2', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14', '/hero.css?v=20261224-skins1', '/hero.js?v=20261224-skins1'];
+const CACHE_NAME = 'filebridge-shell-v61-rdperf8';
+const SHELL = ['/', '/index.html', '/style.css?v=20261224-choose2', '/desk.css?v=20261224-flow', '/intel.css?v=20261224-viewertools4', '/i18n.js?v=20261224-canvas1', '/app.js?v=20261224-repo6', '/rd.css?v=20261224-rdssh2', '/rd.js?v=20261226-rdperf8', '/ai-format.js', '/ai-format.css', '/canvas.css?v=20261224-canvas6', '/canvas.js?v=20261224-canvas7', '/zen.css?v=20261224-zen1', '/repo.css?v=20261224-repo2', '/manifest.webmanifest', '/icon.svg?v=20261224-xiaoke14', '/hero.css?v=20261224-skins1', '/hero.js?v=20261224-skins1'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(

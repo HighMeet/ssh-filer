@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -380,6 +381,10 @@ func rdStartAgent(sess *Session, env rdEnvInfo) (*rdAgentConn, error) {
 
 func (a *rdAgentConn) Close() {
 	a.closeOne.Do(func() {
+		// 仅关闭本地 SSH channel 不保证远端进程退出；先发送 SIGTERM 让被控端回收 ffmpeg/helper。
+		if a.sshSess != nil {
+			_ = a.sshSess.Signal(ssh.SIGTERM)
+		}
 		if a.stdin != nil {
 			_ = a.stdin.Close()
 		}
@@ -670,12 +675,16 @@ func handleRDWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Agent -> 浏览器
+	// Agent -> 浏览器；加大读取缓冲，减少逐帧跨 SSH 管道的小块读开销。
+	reader := agent.stdout
+	if _, ok := reader.(*bufio.Reader); !ok {
+		reader = bufio.NewReaderSize(reader, 512*1024)
+	}
 	go func() {
 		defer close(video.frames)
 		explicitErr := false
 		for {
-			typ, payload, rerr := rdReadFrame(agent.stdout)
+			typ, payload, rerr := rdReadFrame(reader)
 			if rerr != nil {
 				if explicitErr {
 					// 被控端已发送明确错误（例如托盘断开/主动撤销），不再覆盖其提示

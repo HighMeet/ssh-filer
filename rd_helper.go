@@ -17,6 +17,11 @@ import (
 const rdHelperScript = `#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import sys, os, json, threading
+# 脚本已由 Python 完整读入并编译，启动后立即删除自身，避免异常退出时在 /tmp 残留脚本文件
+try:
+    os.unlink(sys.argv[0])
+except OSError:
+    pass
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')

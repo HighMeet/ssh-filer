@@ -174,6 +174,7 @@
       jpegPending: null,
       pointerMovePending: null,
       pointerMoveTimer: null,
+      lastPointerMoveSent: 0,
       videoW: 0,
       videoH: 0,
       expectedW: 0,
@@ -219,7 +220,6 @@
       staleDrops: 0,
       queueDrops: 0,
       recvAt: new Map(),
-      maxPts: 0,
       rtcJitter: 0,
       rtcKbps: 0,
       rtcLastBytes: -1,
@@ -554,7 +554,6 @@
         state.decoder = null;
       }
       if (state.recvAt) state.recvAt.clear();
-      state.maxPts = 0;
     }
 
     function resync(force) {
@@ -672,11 +671,6 @@
       if (!cx || state.minimized) return;
       var t0 = state.recvAt.get(frame.timestamp);
       if (t0 !== undefined) state.recvAt.delete(frame.timestamp);
-      // 已积压超过 250ms 的旧帧不再绘制，避免画面滞后；解码器参考链不受影响。
-      if (state.maxPts && frame.timestamp > 0 && state.maxPts - frame.timestamp > 250000) {
-        state.staleDrops++;
-        return;
-      }
       var w = state.videoW || frame.displayWidth || frame.codedWidth || 0;
       var h = state.videoH || frame.displayHeight || frame.codedHeight || 0;
       if (!w || !h) return;
@@ -780,7 +774,6 @@
       var flags = view.getUint8(0);
       var isKey = (flags & 1) === 1;
       var pts = Number(view.getBigUint64(1));
-      if (pts > state.maxPts) state.maxPts = pts;
       if (state.minimized && !isKey) {
         // 丢帧后参考链已中断，沿用关键帧重建路径，隐藏期间不反复请求同步。
         if (state.decoder) closeDecoder();
@@ -796,8 +789,8 @@
         configureDecoder(state.lastConfig);
         if (!state.decoder) return;
       }
-      // 解码队列积压时丢弃当前非关键帧并重置解码器，等下一个关键帧重新同步，避免延迟持续累积
-      if (state.decoder.decodeQueueSize > 3 && !isKey) {
+      // 解码队列严重积压时才丢弃非关键帧并重置解码器；阈值过低会在软件解码时频繁重置反而卡顿
+      if (state.decoder.decodeQueueSize > 12 && !isKey) {
         state.queueDrops++;
         closeDecoder();
         resync(false);
@@ -1232,12 +1225,14 @@
       var p = state.pointerMovePending;
       clearPointerMove();
       if (p && isGranted() && !state.destroyed && !state.minimized) {
+        state.lastPointerMoveSent = performance.now();
         sendInput({ kind: 'mouse', action: 'move', x: p.x, y: p.y });
       }
     }
 
     function clearLocalInput() {
       clearPointerMove();
+      state.lastPointerMoveSent = 0;
       state.mouseDown.clear();
       state.wheelAccX = 0;
       state.wheelAccY = 0;
@@ -1248,14 +1243,16 @@
       if (!isGranted()) return;
       var p = normXY(e);
       if (!p) return;
-      // 固定窗口只更新末坐标，避免连续移动推迟发送或后台 rAF 暂停。
+      // 窗口节流 + 尾部补发：首个移动立即发出，后续只保留末坐标并按窗口到期发送，避免连续移动推迟或后台 rAF 暂停。
       state.pointerMovePending = p;
-      if (document.hidden) flushPointerMove();
-      else if (state.pointerMoveTimer === null) {
-        var rtc = state.rtc;
-        var channel = rtc && rtc.active && rtc.dc && rtc.dc.readyState === 'open' ? rtc.dc : state.ws;
-        state.pointerMoveTimer = setTimeout(flushPointerMove, channel && channel.bufferedAmount > 65536 ? 40 : 12);
-      }
+      if (document.hidden) { flushPointerMove(); return; }
+      if (state.pointerMoveTimer !== null) return;
+      var rtc = state.rtc;
+      var channel = rtc && rtc.active && rtc.dc && rtc.dc.readyState === 'open' ? rtc.dc : state.ws;
+      var interval = channel && channel.bufferedAmount > 65536 ? 40 : 12;
+      var elapsed = performance.now() - (state.lastPointerMoveSent || 0);
+      if (elapsed >= interval) flushPointerMove();
+      else state.pointerMoveTimer = setTimeout(flushPointerMove, Math.max(1, interval - elapsed));
     }
 
     function onPointerDown(e) {

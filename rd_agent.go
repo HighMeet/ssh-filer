@@ -133,6 +133,7 @@ type rdAgent struct {
 	helperMu     sync.Mutex
 	helper       *rdHelper
 	clipAuto     bool
+	statsCh      chan []byte // 统计 JSON 异步合并发送，慢 SSH 不再阻塞采集循环
 }
 
 // runRDAgent 是被控端入口：由 `filebridge -agent` 启动，通过 stdin/stdout 与服务端通信。
@@ -162,7 +163,9 @@ func runRDAgent(opts rdAgentOptions) error {
 		keys:       map[string]bool{},
 		buttons:    map[int]bool{},
 		shutdownCh: make(chan struct{}),
+		statsCh:    make(chan []byte, 1),
 	}
+	go a.statsLoop()
 	a.enc = rdDetectEncoder(a.display, a.xauth)
 	if x, err := startXdo(a.display, a.xauth); err == nil {
 		a.xdo = x
@@ -254,9 +257,13 @@ func (a *rdAgent) writeFrame(typ byte, payload []byte) error {
 	a.outMu.Lock()
 	defer a.outMu.Unlock()
 	if err := rdWriteFrame(a.out, typ, payload); err != nil {
-		return err
+		// SSH 输出通道已断开：直接退出，Pdeathsig 会回收 ffmpeg/helper/xdotool。
+		os.Exit(0)
 	}
-	return a.out.Flush()
+	if err := a.out.Flush(); err != nil {
+		os.Exit(0)
+	}
+	return nil
 }
 
 func (a *rdAgent) writeJSON(v any) {
@@ -265,6 +272,33 @@ func (a *rdAgent) writeJSON(v any) {
 		return
 	}
 	_ = a.writeFrame(rdMsgJSON, b)
+}
+
+// queueStats 只保留最新一条统计；由独立协程写 stdout，避免 SSH 拥塞拖住编码帧。
+func (a *rdAgent) queueStats(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	select {
+	case <-a.statsCh:
+	default:
+	}
+	select {
+	case a.statsCh <- b:
+	default:
+	}
+}
+
+func (a *rdAgent) statsLoop() {
+	for {
+		select {
+		case b := <-a.statsCh:
+			_ = a.writeFrame(rdMsgJSON, b)
+		case <-a.shutdownCh:
+			return
+		}
+	}
 }
 
 func (a *rdAgent) writeError(msg string) {
@@ -1070,7 +1104,7 @@ func (a *rdAgent) encodeOnce(ctx context.Context, preset rdPresetDef) {
 				if a.rtcActive.Load() {
 					transport = "p2p"
 				}
-				a.writeJSON(map[string]any{
+				a.queueStats(map[string]any{
 					"type":       "stats",
 					"fps":        math.Round(fpsNow*10) / 10,
 					"kbps":       math.Round(kbps),

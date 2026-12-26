@@ -29,6 +29,22 @@ func TestRDBackgroundQuality(t *testing.T) {
 	}
 }
 
+func TestRDStatsQueueCoalesce(t *testing.T) {
+	a := &rdAgent{statsCh: make(chan []byte, 1)}
+	for i := 0; i < 100; i++ {
+		a.queueStats(map[string]any{"type": "stats", "n": i})
+	}
+	if len(a.statsCh) != 1 {
+		t.Fatalf("pending stats=%d, want one", len(a.statsCh))
+	}
+	var got struct {
+		N int `json:"n"`
+	}
+	if err := json.Unmarshal(<-a.statsCh, &got); err != nil || got.N != 99 {
+		t.Fatalf("latest stats=%+v err=%v", got, err)
+	}
+}
+
 func TestRDHighFpsPresets(t *testing.T) {
 	for name, fps := range map[string]int{"fps90": 90, "fps120": 120} {
 		t.Run(name, func(t *testing.T) {
